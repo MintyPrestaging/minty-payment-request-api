@@ -114,6 +114,14 @@ Each entry carries the actor's `user_name`/`user_email`; the web shows "System" 
 by `str(id)` - until 2026-12-11 they didn't, and every entry showed "System"
 (`bills/tests/test_audit_history.py`).
 
+**Minty's own team are hidden from customers** (the owner, 2026-12-21; minty-shared v0.37's
+`minty_shared.staff.shown_person`): when the actor's `email`, `username` or `xero_email` is on
+`@oliveandvinehk.com` or `@dailyminty.com` (exact domain, case ignored) and the viewer - the
+request's own user row (`request.auth_user`), never client input - is not, the entry says
+`user_name` "Minty Support" and `user_email` ""; `user_id` is unchanged and nothing stored
+changes. A team viewer sees the real person. The payment list's `created_by_name` follows the
+same rule (`docs/features/payments.md`). This API has no member list or people picker.
+
 ## Tests
 
 `bills/tests/test_bill_crud.py`, `test_validation_messages.py`, `test_bill_immutability.py`,

@@ -3,6 +3,7 @@ import logging
 from django.core.exceptions import ValidationError
 from django.http import Http404
 from minty_db.models import User
+from minty_shared.staff import shown_person
 from ninja import Router
 
 from bills.models import Audit, Bill
@@ -39,8 +40,10 @@ def get_audit_history(request, bill_id: str):
         if user:
             first = user.first_name or ""
             last = user.last_name or ""
-            user_name = f"{first} {last}".strip()
-            user_email = user.email or ""
+            # Minty's own team show as "Minty Support" to a customer (the owner, 2026-12-21).
+            user_name, user_email = shown_person(
+                request.auth_user, user, f"{first} {last}".strip(), user.email or ""
+            )
         else:
             user_name = ""
             user_email = ""

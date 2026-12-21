@@ -17,8 +17,9 @@ requests>=2.28,<3.0
 # The one log line every Minty backend writes (minty_shared.logctx). An immutable tag: a change
 # is a new tag, bumped in all five backends. The tag's archive, not git+: the slim Docker images
 # have no git. Extra images (v0.19): an iPhone HEIC made JPEG where it can't be used as it is (a
-# browser that can't draw it, Xero) - pi-heif, wheels only, no apt package.
-minty-shared[storage,ai,jwt,images] @ https://github.com/minty-live/minty-shared-py/archive/refs/tags/v0.35.tar.gz
+# browser that can't draw it, Xero) - pi-heif, wheels only, no apt package. v0.37: `staff`, Minty's
+# own team shown as "Minty Support" to customers.
+minty-shared[storage,ai,jwt,images] @ https://github.com/minty-live/minty-shared-py/archive/refs/tags/v0.37.tar.gz
 # The schema's models (every table, generated from 01_schema_rebased.sql) and the test-database
 # builder. An immutable tag, pinned by archive like minty-shared.
 minty-db @ https://github.com/minty-live/minty-db/archive/refs/tags/v0.28.tar.gz

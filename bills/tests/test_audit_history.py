@@ -64,3 +64,134 @@ def test_the_payment_list_names_who_recorded_each_payment(
     [payment] = resp.json()["payments"]
     assert payment["created_by"] == str(test_user.id)
     assert payment["created_by_name"] == "Test User"
+
+
+# ── Minty's own team (the owner, 2026-12-21) ────────────────────────────────────────────────
+# A person on @oliveandvinehk.com / @dailyminty.com (email, username or xero_email) is shown to
+# a customer as "Minty Support" with no email; a team viewer sees the real name. Ids stay.
+
+TEAM_ID = "5f0c1d2e-3a4b-5c6d-7e8f-90a1b2c3d4e5"
+
+
+def _team_member(**addresses):
+    from minty_db.models import User
+
+    fields = {"email": "helper@example.com", "username": "helper"}
+    fields.update(addresses)
+    return User.objects.create(
+        id=TEAM_ID,
+        password="hashed_pw",
+        first_name="Sam",
+        last_name="Helper",
+        system_role="normal",
+        **fields,
+    )
+
+
+def _team_viewer_headers(test_entity):
+    """Bearer headers for a second admin of the test entity whose email is on dailyminty.com."""
+    import jwt as pyjwt
+    from django.conf import settings
+    from minty_db.models import User, UserEntity
+
+    viewer = User.objects.create(
+        id="6a1b2c3d-4e5f-5a6b-8c7d-9e0f1a2b3c4d",
+        email="ops@DailyMinty.com",
+        password="hashed_pw",
+        first_name="Ops",
+        last_name="Team",
+        username="ops",
+        system_role="normal",
+    )
+    UserEntity.objects.create(user=viewer, entity=test_entity, role="admin", approved=True)
+    token = pyjwt.encode(
+        {"user_id": str(viewer.id), "entity_id": str(test_entity.id)},
+        settings.SECRET_KEY,
+        algorithm="HS256",
+    )
+    return {"HTTP_AUTHORIZATION": f"Bearer {token}", "HTTP_X_ENTITY_ID": str(test_entity.id)}
+
+
+def _payments(api_client, headers, bill):
+    resp = api_client.get(f"/api/v1/bills/{bill.id}/payments", **headers)
+    assert resp.status_code == 200, resp.content
+    return resp.json()["payments"]
+
+
+def _record_payment(bill, user):
+    from datetime import date
+    from decimal import Decimal
+
+    from bills.models import Payment
+
+    Payment.objects.create(
+        bill=bill,
+        payment_date=date(2026, 12, 9),
+        amount=Decimal("10.00"),
+        payment_status="completed",
+        created_by=user.id,
+    )
+
+
+@pytest.mark.django_db
+class TestTeamMembersHiddenFromCustomers:
+    @pytest.mark.parametrize(
+        "addresses",
+        [
+            {"email": "sam@oliveandvinehk.com"},
+            {"username": "sam@DAILYMINTY.COM"},
+            {"xero_email": "sam@dailyminty.com"},
+        ],
+    )
+    def test_a_customer_sees_minty_support_in_the_history(
+        self, api_client, auth_headers, test_user_entity, draft_bill, addresses
+    ):
+        team = _team_member(**addresses)
+        log_audit(draft_bill, Audit.Action.EDITED, str(team.id), "Bill edited")
+
+        [entry] = _history(api_client, auth_headers, draft_bill)
+
+        assert entry["user_id"] == str(team.id)
+        assert entry["user_name"] == "Minty Support"
+        assert entry["user_email"] == ""
+
+    def test_a_lookalike_domain_is_not_the_team(
+        self, api_client, auth_headers, test_user_entity, draft_bill
+    ):
+        team = _team_member(email="sam@notdailyminty.com", xero_email="sam@dailyminty.com.hk")
+        log_audit(draft_bill, Audit.Action.EDITED, str(team.id), "Bill edited")
+
+        [entry] = _history(api_client, auth_headers, draft_bill)
+
+        assert entry["user_name"] == "Sam Helper"
+        assert entry["user_email"] == "sam@notdailyminty.com"
+
+    def test_a_team_viewer_sees_the_real_person_in_the_history(
+        self, api_client, test_entity, draft_bill
+    ):
+        team = _team_member(email="sam@oliveandvinehk.com")
+        log_audit(draft_bill, Audit.Action.EDITED, str(team.id), "Bill edited")
+
+        [entry] = _history(api_client, _team_viewer_headers(test_entity), draft_bill)
+
+        assert entry["user_name"] == "Sam Helper"
+        assert entry["user_email"] == "sam@oliveandvinehk.com"
+
+    def test_a_customer_sees_minty_support_on_a_payment(
+        self, api_client, auth_headers, test_user_entity, draft_bill
+    ):
+        team = _team_member(email="sam@dailyminty.com")
+        _record_payment(draft_bill, team)
+
+        [payment] = _payments(api_client, auth_headers, draft_bill)
+
+        assert payment["created_by"] == str(team.id)
+        assert payment["created_by_name"] == "Minty Support"
+
+    def test_a_team_viewer_sees_who_recorded_the_payment(self, api_client, test_entity, draft_bill):
+        team = _team_member(email="sam@dailyminty.com")
+        _record_payment(draft_bill, team)
+
+        [payment] = _payments(api_client, _team_viewer_headers(test_entity), draft_bill)
+
+        assert payment["created_by_name"] == "Sam Helper"
