@@ -1646,9 +1646,9 @@ def test_a_refused_code_minty_does_not_know_keeps_xeros_words(authorised_bill, x
 
 
 def _publish_job_errors():
-    from minty_db.models import UiEvent
+    from bills.tests.ui_event_rows import ui_event_rows
 
-    return list(UiEvent.objects.filter(event_type="job_error", job_name="xero_publish_bill"))
+    return ui_event_rows(event_type="job_error", job_name="xero_publish_bill")
 
 
 @pytest.mark.skipif(__import__("django.db").db.connection.vendor != "postgresql", reason="ui_event is Postgres SQL")
@@ -1667,7 +1667,10 @@ def test_a_refused_or_unreachable_publish_is_a_job_error_row_naming_no_supplier(
     with patch(_POST_PATH, side_effect=requests.ConnectionError("No route to host")), \
             patch(_UPLOAD_ATTACHMENTS_PATH), patch(_UPLOAD_BANKSLIPS_PATH), pytest.raises(BillValidationError):
         publish_bill_to_xero(str(authorised_bill.id), xero_entity.id, FAKE_USER_ID, FAKE_ACCESS_TOKEN)
-    refused, unreachable = sorted(_publish_job_errors(), key=lambda r: r.occurred_at)
+    # One transaction, one timestamp: told apart by their class, not their order.
+    by_class = {row.error_class: row for row in _publish_job_errors()}
+    assert sorted(by_class) == ["ConnectionError", "XeroRefused"]
+    refused, unreachable = by_class["XeroRefused"], by_class["ConnectionError"]
     assert (refused.service, refused.error_class, refused.error_code, refused.error_message) == (
         "payment-request-api", "XeroRefused", "XERO_HTTP_400", "Xero answered <n>")
     assert str(refused.entity_id) == str(xero_entity.id) and str(refused.user_id) == FAKE_USER_ID

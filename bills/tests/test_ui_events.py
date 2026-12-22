@@ -9,7 +9,8 @@ import uuid
 import pytest
 from django.db import connection
 from django.test import Client
-from minty_db.models import UiEvent
+
+from bills.tests.ui_event_rows import ui_event_rows
 
 #: The rows are written with Postgres SQL into the schema: the SQLite run checks none of them.
 pg_only = pytest.mark.skipif(connection.vendor != "postgresql", reason="ui_event rows are Postgres SQL")
@@ -23,7 +24,7 @@ def _no_storm():
 
 
 def _rows():
-    return list(UiEvent.objects.filter(event_type="api_error"))
+    return ui_event_rows(event_type="api_error")
 
 
 @pg_only
