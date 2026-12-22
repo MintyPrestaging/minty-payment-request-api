@@ -17,7 +17,7 @@ All of it is in [`.env.example`](.env.example); `config/settings.py` reads it.
 
 | Variable | Default | |
 |---|---|---|
-| `APP_ENV` | `production` | `development` turns on `DEBUG`. Outside development the placeholder `SECRET_KEY` refuses to boot. |
+| `APP_ENV` | `production` | `development` (local only), `staging` (hosted, not production) or `production`; anything else refuses to boot. `development` turns on `DEBUG`; outside it the placeholder `SECRET_KEY` refuses to boot. |
 | `SECRET_KEY` | placeholder | Shared with Petty Cash (Minty): verifies its tokens and signs calls to its Xero token endpoint. |
 | `ALLOWED_HOSTS` | `*` | Comma-separated. |
 | `DATABASE_URL` | `postgresql://postgres@localhost:5432/postgres` | `postgresql://user:pass@host:5432/db?schema=pettycashv3[&sslmode=require]`. `?schema=` (default `pettycashv3`) becomes `search_path` / `settings.DB_SCHEMA`; other query params go to the driver. Parsed by `config/dburl.py`. In `.env`, `DB_SCHEMA=pettycashv3` + `?schema=${DB_SCHEMA}` keeps the name on its own line. |

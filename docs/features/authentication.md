@@ -120,7 +120,8 @@ would make it a second refresher and brick the connection.
 
 ## Configuration
 
-`APP_ENV` (`development` → `DEBUG`; otherwise the placeholder `SECRET_KEY` refuses to boot),
+`APP_ENV` (`development`, local only → `DEBUG`; `staging` (hosted) and `production` refuse the
+placeholder `SECRET_KEY`; any other value refuses to boot - the user, 2026-12-22),
 `SECRET_KEY` (shared), `ACCOUNTS_API_URL` (→ `XERO_TOKEN_SERVICE_URL`; required outside development, default
 `http://localhost:8000` there; `XERO_TOKEN_SERVICE_TIMEOUT` is a 15-second constant), `PAYMENT_REQUEST_WEB_URL` / `ONBOARDING_WEB_URL` / `MINTY_WEB_URL` (CORS default; the hub holds Payment Settings since 2026-11-10;
 `CORS_ALLOWED_ORIGINS` overrides), `?schema=` on `DATABASE_URL` → `DB_SCHEMA` (the `search_path`).

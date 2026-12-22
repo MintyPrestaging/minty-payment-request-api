@@ -141,7 +141,15 @@ def test_production_refuses_the_placeholder_secret_key():
     proc = _settings({})  # APP_ENV unset -> production
     assert proc.returncode != 0
     assert "ImproperlyConfigured" in proc.stderr and "SECRET_KEY" in proc.stderr
-    assert _settings({"APP_ENV": "staging"}).returncode != 0  # unknown -> production
+    staging = _settings({"APP_ENV": "staging"})  # the user, 2026-12-22: staging is strict too
+    assert staging.returncode != 0 and "SECRET_KEY" in staging.stderr
+
+
+@pytest.mark.parametrize("raw", ["dev", "prod", "stage"])
+def test_an_unknown_app_env_refuses_to_start(raw):
+    proc = _settings({"APP_ENV": raw, "SECRET_KEY": "real"})
+    assert proc.returncode != 0
+    assert "APP_ENV" in proc.stderr
 
 
 @pytest.mark.parametrize("app_env", ["development", "production"])
@@ -155,6 +163,7 @@ def test_no_s3_url_refuses_to_start_in_every_environment(app_env):
 def test_app_env_drives_debug():
     assert _ok({"APP_ENV": "development"})["DEBUG"] is True
     assert _ok({"APP_ENV": "production", "SECRET_KEY": "real"})["DEBUG"] is False
+    assert _ok({"APP_ENV": "staging", "SECRET_KEY": "real"})["DEBUG"] is False
 
 
 def test_settings_read_database_url_and_s3_url():
