@@ -119,8 +119,11 @@ by `str(id)` - until 2026-12-11 they didn't, and every entry showed "System"
 `@oliveandvinehk.com` or `@dailyminty.com` (exact domain, case ignored) and the viewer - the
 request's own user row (`request.auth_user`), never client input - is not, the entry says
 `user_name` "Minty Support" and `user_email` ""; `user_id` is unchanged and nothing stored
-changes. A team viewer sees the real person. The payment list's `created_by_name` follows the
-same rule (`docs/features/payments.md`). This API has no member list or people picker.
+changes. A team viewer sees the real person. **The entity's subscriber is never hidden from that
+entity** (the owner, 2026-12-22; minty-shared v0.40's `subscriber=`): a team member who is the
+bill's entity's `entities.subscriber_user_id` (read once per request) shows with their real name
+and email; once they stop being subscriber they are "Minty Support" again. The payment list's
+`created_by_name` follows the same rule (`docs/features/payments.md`). This API has no member list or people picker.
 
 ## Tests
 

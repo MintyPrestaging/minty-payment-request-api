@@ -195,3 +195,53 @@ class TestTeamMembersHiddenFromCustomers:
         [payment] = _payments(api_client, _team_viewer_headers(test_entity), draft_bill)
 
         assert payment["created_by_name"] == "Sam Helper"
+
+
+# ── The entity's subscriber is never hidden from that entity (the owner, 2026-12-22) ────────
+
+
+def _make_subscriber(entity, user):
+    from minty_db.models import Entity
+
+    Entity.objects.filter(id=entity.id).update(subscriber_user_id=user.id if user else None)
+
+
+@pytest.mark.django_db
+class TestTeamSubscriberShown:
+    def test_a_customer_sees_the_team_subscriber_in_the_history(
+        self, api_client, auth_headers, test_entity, test_user_entity, draft_bill
+    ):
+        team = _team_member(email="sam@dailyminty.com")
+        _make_subscriber(test_entity, team)
+        log_audit(draft_bill, Audit.Action.EDITED, str(team.id), "Bill edited")
+
+        [entry] = _history(api_client, auth_headers, draft_bill)
+
+        assert entry["user_name"] == "Sam Helper"
+        assert entry["user_email"] == "sam@dailyminty.com"
+
+    def test_a_customer_sees_the_team_subscriber_on_a_payment(
+        self, api_client, auth_headers, test_entity, test_user_entity, draft_bill
+    ):
+        team = _team_member(email="sam@dailyminty.com")
+        _make_subscriber(test_entity, team)
+        _record_payment(draft_bill, team)
+
+        [payment] = _payments(api_client, auth_headers, draft_bill)
+
+        assert payment["created_by_name"] == "Sam Helper"
+
+    def test_another_team_member_stays_minty_support(
+        self, api_client, auth_headers, test_entity, test_user_entity, test_user, draft_bill
+    ):
+        team = _team_member(email="sam@dailyminty.com")
+        _make_subscriber(test_entity, test_user)
+        log_audit(draft_bill, Audit.Action.EDITED, str(team.id), "Bill edited")
+        _record_payment(draft_bill, team)
+
+        [entry] = _history(api_client, auth_headers, draft_bill)
+        [payment] = _payments(api_client, auth_headers, draft_bill)
+
+        assert entry["user_name"] == "Minty Support"
+        assert entry["user_email"] == ""
+        assert payment["created_by_name"] == "Minty Support"

@@ -5,7 +5,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Sum
 from django.http import Http404, StreamingHttpResponse
-from minty_db.models import User
+from minty_db.models import Entity, User
 from minty_shared import images
 from minty_shared.staff import shown_person
 from ninja import File, Query, Router
@@ -74,18 +74,19 @@ def _same_supplier_bill_ids(bill: Bill) -> list[str]:
     return [str(pk) for pk in qs.values_list("id", flat=True)]
 
 
-def _resolve_user_name(user_id, users: dict, viewer) -> str:
+def _resolve_user_name(user_id, users: dict, viewer, subscriber) -> str:
     # created_by is a UUIDField (uuid.UUID); users is keyed by str(id).
     user = users.get(str(user_id)) if user_id else None
     if not user:
         return ""
     first = user.first_name or ""
     last = user.last_name or ""
-    # Minty's own team show as "Minty Support" to a customer (the owner, 2026-12-21).
-    return shown_person(viewer, user, f"{first} {last}".strip())[0]
+    # Minty's own team show as "Minty Support" to a customer (the owner, 2026-12-21), except the
+    # entity's subscriber (the owner, 2026-12-22).
+    return shown_person(viewer, user, f"{first} {last}".strip(), subscriber=subscriber)[0]
 
 
-def _payment_to_list_out(payment: Payment, users: dict, viewer) -> dict:
+def _payment_to_list_out(payment: Payment, users: dict, viewer, subscriber) -> dict:
     b = payment.bill
     return {
         "id": str(payment.id),
@@ -98,7 +99,7 @@ def _payment_to_list_out(payment: Payment, users: dict, viewer) -> dict:
         "payment_status": payment.payment_status,
         "reference_no": payment.reference_no,
         "created_by": str(payment.created_by) if payment.created_by else "",
-        "created_by_name": _resolve_user_name(payment.created_by, users, viewer),
+        "created_by_name": _resolve_user_name(payment.created_by, users, viewer, subscriber),
         "created_at": payment.created_at,
     }
 
@@ -202,10 +203,17 @@ def list_payments(request, bill_id: str, filters: Query[PaymentFilterQuery]):
     page_qs = list(qs[offset : offset + page_size])
     user_ids = {p.created_by for p in page_qs if p.created_by}
     users = {str(u.id): u for u in User.objects.filter(id__in=user_ids)}
+    subscriber = (
+        Entity.objects.filter(id=bill.entity_id)
+        .values_list("subscriber_user_id", flat=True)
+        .first()
+    )
 
     return {
         "paid_total": paid_total,
-        "payments": [_payment_to_list_out(p, users, request.auth_user) for p in page_qs],
+        "payments": [
+            _payment_to_list_out(p, users, request.auth_user, subscriber) for p in page_qs
+        ],
     }
 
 

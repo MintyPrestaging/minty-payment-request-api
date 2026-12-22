@@ -37,7 +37,8 @@ Rules:
   2026-10-27); a payment's bank slips go onto the Xero invoice (below).
 - The list's `created_by_name` is the person who recorded each payment; one of Minty's own team
   (`@oliveandvinehk.com` / `@dailyminty.com`) is "Minty Support" to a customer viewer (the owner,
-  2026-12-21; `minty_shared.staff.shown_person`, `bills/tests/test_audit_history.py`).
+  2026-12-21; `minty_shared.staff.shown_person`, `bills/tests/test_audit_history.py`), except
+  the entity's subscriber, shown by name (the owner, 2026-12-22).
 - Every payment action is audited (`payment_created` / `payment_updated` /
   `payment_deleted`, `marked_paid`).
 
