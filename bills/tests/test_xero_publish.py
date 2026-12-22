@@ -1640,3 +1640,35 @@ def test_a_refused_code_minty_does_not_know_keeps_xeros_words(authorised_bill, x
         _publish(authorised_bill, xero_entity)
     assert str(refused.value) == f"Xero rejected the invoice: {message}"
     sync.assert_called_once_with(xero_entity.id, force=True)
+
+
+# ---- job_error rows in ui_event (2026-12-22): Postgres SQL, so the SQLite run checks none ---------
+
+
+def _publish_job_errors():
+    from minty_db.models import UiEvent
+
+    return list(UiEvent.objects.filter(event_type="job_error", job_name="xero_publish_bill"))
+
+
+@pytest.mark.skipif(__import__("django.db").db.connection.vendor != "postgresql", reason="ui_event is Postgres SQL")
+@pytest.mark.django_db
+def test_a_refused_or_unreachable_publish_is_a_job_error_row_naming_no_supplier(
+    authorised_bill, xero_entity, xero_user_entity
+):
+    from minty_shared.django import ui_events
+
+    ui_events.storm.reset()
+    with patch(_PUT_PATH, return_value=_xero_400("Contact Wellcome HK is archived")), \
+            patch(_UPLOAD_ATTACHMENTS_PATH), patch(_UPLOAD_BANKSLIPS_PATH), \
+            patch("bills.services.xero_sync.request_sync"), pytest.raises(BillValidationError):
+        publish_bill_to_xero(str(authorised_bill.id), xero_entity.id, FAKE_USER_ID, FAKE_ACCESS_TOKEN)
+    _make_successful_sync(authorised_bill)
+    with patch(_POST_PATH, side_effect=requests.ConnectionError("No route to host")), \
+            patch(_UPLOAD_ATTACHMENTS_PATH), patch(_UPLOAD_BANKSLIPS_PATH), pytest.raises(BillValidationError):
+        publish_bill_to_xero(str(authorised_bill.id), xero_entity.id, FAKE_USER_ID, FAKE_ACCESS_TOKEN)
+    refused, unreachable = sorted(_publish_job_errors(), key=lambda r: r.occurred_at)
+    assert (refused.service, refused.error_class, refused.error_code, refused.error_message) == (
+        "payment-request-api", "XeroRefused", "XERO_HTTP_400", "Xero answered <n>")
+    assert str(refused.entity_id) == str(xero_entity.id) and str(refused.user_id) == FAKE_USER_ID
+    assert (unreachable.error_class, unreachable.error_message) == ("ConnectionError", "No route to host")

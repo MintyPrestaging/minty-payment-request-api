@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from minty_shared import logctx
 
-HEX8 = re.compile(r"[0-9a-f]{8}")
+HEX32 = re.compile(r"[0-9a-f]{32}")  # a new trace is a UUID's 32 hex digits (minty-shared v0.39)
 
 
 class _Capture(logging.Handler):
@@ -53,7 +53,7 @@ def test_well_formed_trace_is_kept_and_echoed(api_client, lines):
 def test_a_missing_or_malformed_trace_is_replaced(api_client, lines, incoming):
     headers = {"HTTP_X_REQUEST_ID": incoming} if incoming is not None else {}
     res = api_client.get("/healthz", **headers)
-    assert HEX8.fullmatch(res["X-Request-ID"])
+    assert HEX32.fullmatch(res["X-Request-ID"])
     assert _access(lines).trace == res["X-Request-ID"]
 
 

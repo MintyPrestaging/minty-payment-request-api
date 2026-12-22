@@ -17,6 +17,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from minty_db.models import Entity, XeroContactSync
 from minty_shared import images, logctx, names
+from minty_shared.django.ui_events import record_job_error
 
 from bills.models import (
     Audit,
@@ -40,6 +41,22 @@ from core.entity_currency import require_entity_currency_code
 from core.exceptions import BillValidationError
 
 logger = logging.getLogger("minty-api")
+
+#: The job_error rows of a publish to Xero (ui_event, 2026-12-22): errors readable from the database alone.
+PUBLISH_JOB = "xero_publish_bill"
+
+
+class XeroRefused(Exception):
+    """Xero answered a publish, update or void with a refusal (a job_error row's class; never raised).
+    Its message is the status only: Xero's words name suppliers and stay on the sync row."""
+
+    def __init__(self, status: int | None):
+        super().__init__(f"Xero answered {status}")
+        self.code = f"XERO_HTTP_{status}" if status else "XERO_REFUSED"
+
+
+def _job_failed(bill, user_id, exc: BaseException) -> None:
+    record_job_error(PUBLISH_JOB, exc, entity_id=bill.entity_id, user_id=user_id)
 
 #: The organisation's base currency isn't the company's (2026-11-24): nothing is sent. Xero can't
 #: change its base currency, so the sentence points at Minty's.
@@ -257,6 +274,7 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
             bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
             f"Publish failed: {sync.error_message[:200]}",
         )
+        _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
         raise BillValidationError(_refused(bill, entity, access_token, "Xero rejected the invoice", sync.error_message))
 
     logger.info("publish_bill_to_xero: completed bill=%s sync=%s", bill_id, sync.id)
@@ -315,6 +333,7 @@ def _update_bill_to_xero(
             # Detail stays in the log: str(exc) on a RequestException carries the
             # full URL and connection detail, and this reaches a user as a 422.
             logger.warning("Xero VOID request failed: %s", exc)
+            _job_failed(bill, user_id, exc)
             raise BillValidationError("I couldn't reach Xero just now. Mind trying again?")
 
         if void_response.status_code not in (200, 201):
@@ -322,6 +341,7 @@ def _update_bill_to_xero(
                 void_response.json() if void_response.text else {},
                 void_response.text,
             )
+            _job_failed(bill, user_id, XeroRefused(void_response.status_code))
             raise BillValidationError(_rejected("Xero rejected the VOID request", error_msg))
 
         logger.info(
@@ -366,6 +386,7 @@ def _update_bill_to_xero(
                 bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
                 f"Recreate as DRAFT failed: {sync.error_message[:200]}",
             )
+            _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
             raise BillValidationError(
                 _refused(bill, entity, access_token, "Xero rejected the new DRAFT invoice", sync.error_message))
 
@@ -409,6 +430,7 @@ def _update_bill_to_xero(
             bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
             f"Update failed: {sync.error_message[:200]}",
         )
+        _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
         raise BillValidationError(_refused(bill, entity, access_token, "Xero rejected the update", sync.error_message))
 
     logger.info("_update_bill_to_xero: completed bill=%s sync=%s", bill.id, sync.id)
@@ -675,6 +697,7 @@ def _handle_request_exception(sync, bill, user_id, payload, request_headers, exc
     bill.published = Bill.PublishStatus.FAILED
     bill.save(update_fields=["published", "updated_at"])
     log_audit(bill, Audit.Action.PUBLISHED_TO_XERO, user_id, f"Publish failed: {exc}")
+    _job_failed(bill, user_id, exc)
 
 
 def _update_sync_with_response(sync, response, request_payload, request_headers):

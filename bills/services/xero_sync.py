@@ -22,6 +22,7 @@ import requests
 from django.conf import settings
 from django.core.cache import cache
 from minty_shared import logctx, tokens
+from minty_shared.django.ui_events import record_job_error
 
 logger = logging.getLogger("minty-api")
 
@@ -44,6 +45,7 @@ def run_sync(entity_id: str) -> dict | None:
         resp = requests.post(url, headers=tokens.assertion_headers(assertion), timeout=TIMEOUT)
     except requests.RequestException as exc:
         logger.error("Xero sync unreachable entity=%s: %s - accounts and contacts may be stale", entity_id, exc)
+        record_job_error("xero_sync_request", exc, entity_id=entity_id)
         return None
     if resp.status_code == 409:
         logger.info("Xero sync: reconnect required entity=%s", entity_id)

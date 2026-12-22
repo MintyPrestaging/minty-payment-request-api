@@ -1,5 +1,6 @@
 from django.http import JsonResponse
 from django.urls import path
+from minty_shared.django.ui_events import note_errors_of
 from ninja import NinjaAPI
 
 from core.api_session import session_router
@@ -14,6 +15,7 @@ api = NinjaAPI(
 )
 
 register_exception_handlers(api)
+note_errors_of(api)  # api_error rows name the exception (minty_shared.django.ui_events)
 
 from bills.api import attachments_router, bills_router  # noqa: E402
 from bills.api_audit import audit_router  # noqa: E402
