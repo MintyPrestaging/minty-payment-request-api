@@ -105,7 +105,7 @@ def _xero_200(invoice_id=NEW_INVOICE_ID) -> MagicMock:
 @pytest.fixture
 def entity_on_org_b(db) -> Entity:
     """Entity whose CURRENT Xero org is B (it used to be on A)."""
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id="8f95766b-e159-576c-a5b2-3d155b76fa6e",
         name="Switched Entity",
         country_code="HK",

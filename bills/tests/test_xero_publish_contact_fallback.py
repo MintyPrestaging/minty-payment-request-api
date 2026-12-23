@@ -97,7 +97,7 @@ def _xero_200(
 
 @pytest.fixture
 def fall_entity(db) -> Entity:
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id="13bd2fba-943a-598f-89b0-76e824cd30dd",
         name="Fallback Entity",
         country_code="HK",
@@ -492,7 +492,7 @@ class TestContactFallbackPersistsToDatabase:
         self, db, fall_entity, fall_user, fall_user_entity
     ):
         """A sync row for a different entity must not heal a bill belonging to fall_entity."""
-        other_entity = Entity.objects.create(
+        other_entity = Entity.objects.create(business_type="other",
             id="76c7eb0e-e711-54bd-acaf-e22bda56239b",
             name="Other Entity",
             country_code="HK",

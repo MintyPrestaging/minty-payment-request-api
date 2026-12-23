@@ -56,7 +56,7 @@ def regular_user(db):
 
 @pytest.fixture
 def member_entity(db):
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id="2030add5-c9df-581b-899b-49662d58e667",
         name="Member Entity",
         country_code="HK",
@@ -68,7 +68,7 @@ def member_entity(db):
 @pytest.fixture
 def foreign_entity(db):
     """Entity the superuser has NO UserEntity row for."""
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id="7b8b6827-d96b-58a5-9bef-5ad86f4e03af",
         name="Foreign Entity",
         country_code="HK",

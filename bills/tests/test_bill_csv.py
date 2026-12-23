@@ -74,7 +74,7 @@ def test_the_bills_any_status_by_invoice_date(api_client, auth_headers, bills):
 
 
 def test_another_companys_bill_is_refused_whole(api_client, auth_headers, bills, test_user):
-    theirs = Entity.objects.create(id=uuid.uuid4(), name="Theirs", country_code="HK",
+    theirs = Entity.objects.create(business_type="other", id=uuid.uuid4(), name="Theirs", country_code="HK",
                                    currency_id="11111111-1111-1111-1111-111111111111", status="disconnected")
     UserEntity.objects.create(user=test_user, entity=theirs, role="admin", approved=True)
     other = _bill(theirs, "THEIRS-1", "submitted", "1", date(2026, 10, 5))

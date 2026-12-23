@@ -156,6 +156,9 @@ class BillCreateIn(Schema):
     # the invoice reader's signed supplier name, added as the bill's supplier when no
     # xero_contact_id is chosen (the user, 2026-11-23; bill_service.take_reader_contact)
     new_contact_token: str = ""
+    # the invoice reader's read the bill was filled from (the user, 2026-12-23: what the AI
+    # answered is kept beside what is submitted; bill_service.keep_reading)
+    ai_read_id: UUID | None = None
 
 
 class BillDraftIn(Schema):
@@ -175,6 +178,8 @@ class BillDraftIn(Schema):
     exchange: dict[str, str] | None = None
     # the invoice reader's signed supplier name (bill_service.take_reader_contact)
     new_contact_token: str = ""
+    # the invoice reader's read (bill_service.keep_reading)
+    ai_read_id: UUID | None = None
 
 
 class ReturnBillIn(Schema):
@@ -199,6 +204,8 @@ class BillUpdateIn(Schema):
     exchange: dict[str, str] | None = None
     # the invoice reader's signed supplier name (bill_service.take_reader_contact)
     new_contact_token: str = ""
+    # the invoice reader's read (bill_service.keep_reading)
+    ai_read_id: UUID | None = None
 
 
 class BillOut(Schema):

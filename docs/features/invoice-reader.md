@@ -55,6 +55,32 @@ It is built the same way as Petty Cash's receipt reader (minty-petty-cash-api's
   saved once as JPEG; a PDF whole, every page - minty-shared v0.16, the user 2026-11-24; the 10 MB
   limit stays). The stored attachment is never changed.
 
+## What the AI answered, kept beside the bill (the user, 2026-12-23)
+
+To compare what the AI read with what the person finally submitted, a read that returns
+suggestions also writes an `ai_read_answer` row (minty-db v0.40; `ai_allowance.record_answer`,
+minty-shared-py v0.41): `answer` = the suggestions exactly as the form gets them, after the
+currency conversion. Values read off the invoice are stored there on purpose; they still never go
+in a log line. The answer carries `read_id` (the `ai_read` id) beside `suggestions`; a refused,
+failed or switched-off read has neither.
+
+The form sends it back as `ai_read_id` (`BillCreateIn`, `BillDraftIn`, `BillUpdateIn`; not a UUID
+= 422). `bill_service.keep_reading`, inside each save's transaction:
+
+- A save carrying `ai_read_id` links the bill (`bill_id`). A draft read again moves the link to the
+  new read while nothing was submitted yet.
+- The save that **submits** the bill (`PUT /bills/{id}` to `submitted`; the web saves a draft,
+  uploads the files, then submits) stamps `submitted` on the bill's linked read - even when that
+  request carries no `ai_read_id`, and when a colleague submits a draft someone else read. The
+  values (`submitted_values`) use the answer's keys: `supplier` (`value`, `contact_id`), `account`
+  (`value`, `code`, `name`), `amount`, `description`, `invoice_date`, `due_date`, `currency` and
+  `exchange` (the bill's six columns under the reader's names, or null). Only the first submission
+  is kept; later edits leave it.
+- A read that is not this person's, this company's and Payment Request's, or that belongs to
+  another bill, is logged (`ai: answer not linked (...) read=<id>`) and the bill saves anyway.
+
+Tests: `bills/tests/test_ai_read_answer.py`.
+
 ## The prompt (owner, 2026-11-20: "simple like this first")
 
 The owner's simple prompt, shared with the receipt reader (`minty_shared.ai_prompt`, minty-shared-py

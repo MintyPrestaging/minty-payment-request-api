@@ -259,7 +259,7 @@ def read_invoice(entity_id, user_id, data: bytes, mime: str) -> dict:
 
 
 def _read_invoice(entity_id, user_id, data: bytes, mime: str) -> dict:
-    """``{suggestions, reason, reader}`` for an invoice the route has checked (who asks, one
+    """``{suggestions, reason, reader}`` (and ``read_id`` with suggestions) for an invoice the route has checked (who asks, one
     PDF/JPEG/PNG by its bytes, at most 10 MB). ``suggestions`` is null on every failure; ``reader``
     is the allowance after this read. A read is reserved before the model is called and counts
     only if a model answered (``ai_allowance``); a refusal before that point uses nothing."""
@@ -322,6 +322,11 @@ def _read_invoice(entity_id, user_id, data: bytes, mime: str) -> dict:
             answer["suggestions"], report_date=today, today=today, places=int(context["entity"].get("places", 2)),
             max_amount=_MAX_AMOUNT, fetch=fx.frankfurter_rate, date_field="invoice_date",
         )
+        # what the AI answered, kept to compare with the bill the person submits (the user,
+        # 2026-12-23); the form sends read_id back with the bill
+        ai_allowance.record_answer(read_id, entity_id, user_id, ai_allowance.MODULE_PAYMENT_REQUEST,
+                                   answer["suggestions"])
+        answer["read_id"] = str(read_id)
     return {**answer, "document_warning": warning,
             "reader": {"enabled": True, **ai_allowance.status(entity_id, policy).as_dict()}}
 

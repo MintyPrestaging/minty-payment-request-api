@@ -29,7 +29,7 @@ def member(db):
     user = User.objects.create(id="59413a81-db95-5233-928a-14fbdb3fa29b", email="end@minty.com",
                                password="hashed_pw", first_name="End", last_name="Test", username="endtest",
                                system_role="normal")
-    entity = Entity.objects.create(id="8f5c6d43-a250-5a1a-910f-957e32b44e27", name="End Test Entity",
+    entity = Entity.objects.create(business_type="other", id="8f5c6d43-a250-5a1a-910f-957e32b44e27", name="End Test Entity",
                                    country_code="HK", currency_id="11111111-1111-1111-1111-111111111111",
                                    status="disconnected")
     UserEntity.objects.create(user=user, entity=entity, role="admin", approved=True)

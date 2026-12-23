@@ -150,7 +150,7 @@ def tiny_image(fmt: str = "JPEG") -> bytes:
 
 @pytest.fixture
 def test_entity(db):
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id="9df620d9-a0f3-5f42-a200-04f17c73b009",
         name="Test Entity",
         country_code="HK",

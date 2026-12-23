@@ -38,7 +38,7 @@ XERO_CONTACT = "c0ffee00-0000-4000-8000-000000000001"
 
 @pytest.fixture
 def company(db):
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id="9df620d9-a0f3-5f42-a200-04f17c73b0c8", name="Char Co", country_code="HK",
         currency_id="11111111-1111-1111-1111-111111111111", status="connected", xero_org_id=ORG,
     )

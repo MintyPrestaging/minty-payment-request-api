@@ -45,7 +45,7 @@ def shop(db):
         username="gate",
         system_role="normal",
     )
-    entity = Entity.objects.create(
+    entity = Entity.objects.create(business_type="other",
         id=str(uuid.uuid4()),
         name="Gate Shop",
         country_code="HK",

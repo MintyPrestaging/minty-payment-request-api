@@ -749,7 +749,7 @@ class TestMultiEntityIsolation:
     ):
         from minty_db.models import Entity
 
-        entity_b = Entity.objects.create(
+        entity_b = Entity.objects.create(business_type="other",
             id="abe3747e-3703-5d05-bc45-940b169693e2",
             name="Entity B",
             country_code="HK",

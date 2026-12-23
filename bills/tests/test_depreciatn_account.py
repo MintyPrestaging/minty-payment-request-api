@@ -38,7 +38,7 @@ def user(db):
 
 @pytest.fixture
 def entity(db):
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id="55a90b72-7a93-5d03-a70c-fe103168f5e3",
         name="Deprec Entity",
         country_code="HK",

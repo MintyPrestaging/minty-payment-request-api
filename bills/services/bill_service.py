@@ -5,9 +5,10 @@ from django.conf import settings
 from django.db import transaction
 from minty_db.models import Entity
 from minty_shared import ai, fx
+from minty_shared.django import ai_allowance
 from minty_shared.time import DEFAULT_ENTITY_TIMEZONE, country_timezone, today_in
 
-from bills.models import Audit, Bill, BillLineItem
+from bills.models import Audit, Bill, BillLineItem, EntityBillAccountXero
 from bills.services import chart_view
 from bills.services.audit_service import log_audit
 from bills.services.bill_reference_generator import generate_unique_bill_reference
@@ -231,6 +232,42 @@ def _exchange_change(bill: Bill, data) -> dict | None:
     return exchange
 
 
+def keep_reading(bill: Bill, data, user_id: str, *, submitted: bool) -> None:
+    """Inside the save's transaction: what the invoice reader answered, kept beside the bill (the
+    user, 2026-12-23). A save carrying ``ai_read_id`` links that read to the bill (a draft read
+    again moves the link); the save that SUBMITS the bill also keeps what was submitted - the same
+    keys as the reader's suggestions - on the bill's read, even one a colleague read, and only the
+    first submission. A read that is not this person's for this company is logged; the bill saves."""
+    values = submitted_values(bill) if submitted else None
+    reading = getattr(data, "ai_read_id", None)
+    if reading is not None:
+        ai_allowance.link_answer(reading, entity_id=bill.entity_id, user_id=user_id,
+                                 module=ai_allowance.MODULE_PAYMENT_REQUEST, record_id=bill.id, submitted=values)
+    if values is not None:
+        ai_allowance.stamp_submitted(entity_id=bill.entity_id, module=ai_allowance.MODULE_PAYMENT_REQUEST,
+                                     record_id=bill.id, submitted=values)
+
+
+def submitted_values(bill: Bill) -> dict:
+    """The bill as submitted, under the invoice reader's keys (``invoice_reader.validate``)."""
+    code = (bill.xero_account_code or "").strip()
+    name = ""
+    if code:
+        name = (EntityBillAccountXero.objects.filter(entity_id=bill.entity_id, account_code=code, is_deleted=False)
+                .values_list("account_name", flat=True).first() or "").strip()
+    columns = {column: getattr(bill, column) for column in fx.COLUMNS}
+    return {
+        "supplier": {"value": bill.contact, "contact_id": bill.xero_contact_id},
+        "account": {"value": f"{code} - {name}" if name else code, "code": code, "name": name},
+        "amount": {"value": format(Decimal(bill.amount or 0), "f")},
+        "description": {"value": bill.description or ""},
+        "invoice_date": {"value": bill.invoice_date.isoformat() if bill.invoice_date else ""},
+        "due_date": {"value": bill.due_date.isoformat() if bill.due_date else ""},
+        "currency": columns["original_currency"] or bill.currency_code or "",
+        "exchange": ai_allowance.submitted_exchange(columns),
+    }
+
+
 def save_bill_draft(data, user_id: str, entity_id: str) -> Bill:
     take_reader_contact(entity_id, data, user_id)
     ask_about_duplicates(entity_id, data)
@@ -270,6 +307,7 @@ def save_bill_draft(data, user_id: str, entity_id: str) -> Bill:
                 note=item.note,
             )
 
+        keep_reading(bill, data, user_id, submitted=False)
         log_audit(bill, Audit.Action.CREATED, user_id, "Saved as draft")
         logger.info("Draft bill saved id=%s entity=%s", bill.id, entity_id)
     return bill
@@ -403,6 +441,7 @@ def update_bill_draft(bill: Bill, data, user_id: str) -> Bill:
         _one_line_follows_description(bill, data)
 
         bill.save()
+        keep_reading(bill, data, user_id, submitted=False)
         log_audit(
             bill,
             Audit.Action.EDITED,
@@ -453,6 +492,7 @@ def create_bill(data, user_id: str, entity_id: str) -> Bill:
                 note=item.note,
             )
 
+        keep_reading(bill, data, user_id, submitted=bill.status == Bill.Status.SUBMITTED)
         log_audit(bill, Audit.Action.CREATED, user_id, "Bill created")
         logger.info("Bill created id=%s entity=%s", bill.id, entity_id)
     return bill
@@ -521,6 +561,10 @@ def update_bill(bill: Bill, data, user_id: str) -> Bill:
         sync_bill_status_from_payments(bill, user_id="")
 
         new_status = bill.status
+        keep_reading(
+            bill, data, user_id,
+            submitted=old_status != Bill.Status.SUBMITTED and new_status == Bill.Status.SUBMITTED,
+        )
         if old_status != new_status:
             _STATUS_ACTION_MAP = {
                 "submitted": Audit.Action.SUBMITTED,

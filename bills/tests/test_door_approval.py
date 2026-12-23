@@ -30,7 +30,7 @@ def person(email, role, *, approved=True):
 
 @pytest.fixture
 def company(db):
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id=ENTITY,
         name="Door Co",
         country_code="HK",

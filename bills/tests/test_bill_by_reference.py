@@ -41,7 +41,7 @@ class TestBillByReference:
     def test_another_companys_reference_and_an_unknown_one_are_not_found(
         self, api_client, auth_headers, test_user_entity, test_user, test_entity
     ):
-        other = Entity.objects.create(id="2c1f4c55-0000-4000-8000-000000000001", name="Other",
+        other = Entity.objects.create(business_type="other", id="2c1f4c55-0000-4000-8000-000000000001", name="Other",
                                       country_code="HK", currency_id=test_entity.currency_id,
                                       status="disconnected")
         _bill(other.id, test_user.id, "MBI-OTHER")

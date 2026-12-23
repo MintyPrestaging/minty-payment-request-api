@@ -41,7 +41,7 @@ def user(db):
 
 @pytest.fixture
 def entity(db):
-    return Entity.objects.create(
+    return Entity.objects.create(business_type="other",
         id="9e48eede-f5e7-5c03-9eaa-d76b54c61e8e",
         name="Immut Entity",
         country_code="HK",
