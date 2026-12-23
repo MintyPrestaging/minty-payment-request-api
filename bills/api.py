@@ -3,6 +3,7 @@ import logging
 from botocore.exceptions import ClientError
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.db.models import Case, IntegerField, OuterRef, Q, Subquery, Value, When
 from django.db.models.functions import Coalesce
 from django.http import Http404, HttpResponse, StreamingHttpResponse
@@ -11,7 +12,7 @@ from minty_shared import images
 from ninja import File, Query, Router
 from ninja.files import UploadedFile
 
-from bills.models import Bill, Payment, XeroBillSync
+from bills.models import Audit, Bill, Payment, XeroBillSync
 from bills.schemas import (
     BillAttachmentOut,
     BillCreateIn,
@@ -39,6 +40,7 @@ from bills.services.attachment_service import (
     serialize_attachment,
     upload_attachment,
 )
+from bills.services.audit_service import log_audit
 from bills.services.bill_reference_generator import generate_unique_bill_reference
 from bills.services.bill_service import (
     NEEDS_FILE,
@@ -490,7 +492,16 @@ def return_bill(request, bill_id: str, payload: ReturnBillIn):
             )
         }
 
-    bill.save(update_fields=["status", "updated_at"])
+    # each move leaves one history row, with the status (prestaging run-through, 2026-12-23:
+    # Return left none, so History never said who sent a request back)
+    audit_action, audit_detail = {
+        "payment_requested": (Audit.Action.RETURNED, "Bill returned"),
+        "returned": (Audit.Action.SUBMITTED, "Bill resubmitted after return"),
+        "void": (Audit.Action.VOIDED, "Bill voided"),
+    }[action]
+    with transaction.atomic():
+        bill.save(update_fields=["status", "updated_at"])
+        log_audit(bill, audit_action, str(request.auth_user.id), audit_detail)
     logger.info(
         "return_bill: bill_id=%s action=%s new_status=%s user=%s",
         bill_id,

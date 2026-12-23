@@ -76,7 +76,8 @@ endpoint needs a real `user_entity` row before it answers anything.
 - [ ] Editing a Paid or Partially-paid bill needs an elevated role; the response carries the
       payment-synced status and `amount_due`.
 - [ ] `POST /api/bills/{id}/return/` moves submitted → returned, returned → submitted, and
-      returned → void, elevated roles only.
+      returned → void, elevated roles only, each with one `bill_audit` row (`returned`,
+      `submitted`, `voided`).
 - [ ] `DELETE /api/bills/{id}`: a draft is hard-deleted (row gone); anything else becomes
       `void` (row stays).
 - [ ] `GET /api/bills/suggested-reference/` produces `MBI` + three letters of the entity

@@ -58,7 +58,9 @@ Published), `published`, `failed`.
   `amount_due`. A paid or partially-paid bill needs an elevated role to be edited.
 - **Return / un-return / void** — `POST /api/bills/{id}/return/` with `status:
   "payment_requested"` (submitted → returned), `"returned"` (returned → submitted) or
-  `"void"` (returned → void); elevated roles only.
+  `"void"` (returned → void); elevated roles only. Each move writes one `bill_audit` row in
+  the same transaction - `returned`, `submitted` ("Bill resubmitted after return") or
+  `voided` (2026-12-23; `bills/tests/test_return_audit.py`).
 - **Delete** — `DELETE /api/bills/{id}`: a draft is hard-deleted; anything else becomes
   `void` (`bills/tests/test_void_transitions.py`, `test_bill_immutability.py`).
 - Payments move the status between `submitted`, `partially_paid` and `paid`

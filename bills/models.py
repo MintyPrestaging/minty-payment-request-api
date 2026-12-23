@@ -291,6 +291,8 @@ class BillAudit(models.Model):
         SUBMITTED = "submitted", "Submitted"
         MARKED_PAID = "marked_paid", "Marked Paid"
         VOIDED = "voided", "Voided"
+        # sent back by Return (2026-12-23; free text in bill_audit.action, no schema change)
+        RETURNED = "returned", "Returned"
         CANCELLED = "cancelled", "Cancelled"
         STATUS_CHANGED = "status_changed", "Status Changed"
         PUBLISHED_TO_XERO = "published_to_xero", "Published to Xero"
