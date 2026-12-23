@@ -60,6 +60,26 @@ token side in [authentication.md](authentication.md).
 The Minty side of the same organisation (the petty-cash report's bank transactions) is
 `Minty/docs/features/xero-integration.md`; the two never touch each other's objects.
 
+## Xero's rate limit (2026-12-23)
+
+Every call to Xero goes through `bills/services/xero_http.py` `send` (`minty_shared.ratelimit`):
+a 429 is sent again after Xero's `Retry-After` when the wait is 3 s or less (once) - the publish
+runs inside the request, so it never sits out a longer limit; the daily limit never. Still
+refused, the publish answers **503** "Xero is busy just now. Wait a minute, then publish again."
+(`XERO_BUSY`; the invoice create, update, void and recreate, and the supplier check) - never
+"Xero rejected the invoice:" with a 429's empty body after the colon (2026-12-21). A supplier
+search or create Xero refuses for it reads the same sentence.
+
+**Files Xero is busy for** (2026-12-23: 9 of LOVE AND PEACE's bills went into Xero without their
+files): a file whose upload or association Xero still refuses with 429 is handed to a background
+thread (`_resend_attachments_later` -> `_resend_attachments`) once the publish has answered. It
+waits as long as Xero says (`ratelimit.patient`: up to 60 s a wait, 180 s in all), uploads and
+associates the file - or only associates it when Xero already took it (`XeroBusy.file_id`) - and
+stores the FileId on its row. A row a later publish has sent meanwhile, or deleted, is left alone.
+A file still refused stays unsent: an ERROR line and a `job_error` row (`xero_attachment_resend`);
+the next publish of the bill sends every file again (full replace). Any other refusal (a bad file)
+is not sent again. Bankslips are not re-sent: a busy one is logged and stays unsent.
+
 ## Chart of accounts and contacts
 
 Minty syncs `entity_bill_account_xero` (the account-code picker) and `xero_contact_sync`
@@ -73,7 +93,7 @@ in Xero and caches it.
 
 `bills/tests/test_xero_publish.py`, `test_xero_publish_org_switch.py`,
 `test_xero_publish_contact_fallback.py`, `test_xero_publish_bankslip.py`,
-`test_xero_token_service.py`, `test_contact_*.py`; for real, against a Demo Company,
+`test_xero_token_service.py`, `test_xero_rate_limit.py` (Xero's 429: waits, busy, files sent again), `test_contact_*.py`; for real, against a Demo Company,
 `minty-payment-request-web/e2e/04_xero_publish.spec.ts` with `E2E_XERO=1`.
 
 ## An archived supplier at publish; an account gone from Xero (the owner, 2026-12-02; the user, 2026-12-11; A3, 2026-11-19)

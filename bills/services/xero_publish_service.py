@@ -16,12 +16,13 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from minty_db.models import Entity, XeroContactSync
-from minty_shared import images, logctx, names
+from minty_shared import images, logctx, names, ratelimit
 from minty_shared.django.ui_events import record_job_error
 
 from bills.models import (
     Audit,
     Bill,
+    BillAttachment,
     BillLine,
     EntityBillAccountXero,
     Payment,
@@ -36,6 +37,7 @@ from bills.services.attachment_service import _get_s3_client
 from bills.services.audit_service import log_audit
 from bills.services.contact_service import xero_org_scope
 from bills.services.expected_files import MISSING, is_missing
+from bills.services.xero_http import XERO_BUSY, XeroBusy, send
 from bills.services.xero_token_service import resolve_xero_access_token_for_entity
 from core.entity_currency import require_entity_currency_code
 from core.exceptions import BillValidationError
@@ -44,6 +46,8 @@ logger = logging.getLogger("minty-api")
 
 #: The job_error rows of a publish to Xero (ui_event, 2026-12-22): errors readable from the database alone.
 PUBLISH_JOB = "xero_publish_bill"
+#: A file the background re-send could not get into Xero (2026-12-23).
+ATTACHMENT_JOB = "xero_attachment_resend"
 
 
 class XeroRefused(Exception):
@@ -57,6 +61,15 @@ class XeroRefused(Exception):
 
 def _job_failed(bill, user_id, exc: BaseException) -> None:
     record_job_error(PUBLISH_JOB, exc, entity_id=bill.entity_id, user_id=user_id)
+
+
+def _busy_if_rate_limited(status: int | None) -> None:
+    """Xero still refusing for its rate limit after the waits: a 503 saying Xero is busy, never
+    "Xero rejected the invoice:" with a 429's empty body after it (2026-12-21)."""
+    if status == 429:
+        from bills.services.contact_service import XeroUnreachable
+
+        raise XeroUnreachable(XERO_BUSY)
 
 #: The organisation's base currency isn't the company's (2026-11-24): nothing is sent. Xero can't
 #: change its base currency, so the sentence points at Minty's.
@@ -242,7 +255,8 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
     }
 
     try:
-        response = requests.put(
+        response = send(
+            "put",
             f"{XERO_API_BASE}/Invoices",
             headers=request_headers,
             json=payload,
@@ -275,6 +289,7 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
             f"Publish failed: {sync.error_message[:200]}",
         )
         _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
+        _busy_if_rate_limited(sync.http_status_code)
         raise BillValidationError(_refused(bill, entity, access_token, "Xero rejected the invoice", sync.error_message))
 
     logger.info("publish_bill_to_xero: completed bill=%s sync=%s", bill_id, sync.id)
@@ -323,7 +338,8 @@ def _update_bill_to_xero(
         # Step 1: VOID the existing AUTHORISED invoice.
         void_payload = {"Invoices": [{"InvoiceID": invoice_id, "Status": "VOIDED"}]}
         try:
-            void_response = requests.post(
+            void_response = send(
+                "post",
                 f"{XERO_API_BASE}/Invoices/{invoice_id}",
                 headers=request_headers,
                 json=void_payload,
@@ -342,6 +358,7 @@ def _update_bill_to_xero(
                 void_response.text,
             )
             _job_failed(bill, user_id, XeroRefused(void_response.status_code))
+            _busy_if_rate_limited(void_response.status_code)
             raise BillValidationError(_rejected("Xero rejected the VOID request", error_msg))
 
         logger.info(
@@ -354,7 +371,8 @@ def _update_bill_to_xero(
         sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=True)
 
         try:
-            response = requests.put(
+            response = send(
+                "put",
                 f"{XERO_API_BASE}/Invoices",
                 headers=request_headers,
                 json=payload,
@@ -387,6 +405,7 @@ def _update_bill_to_xero(
                 f"Recreate as DRAFT failed: {sync.error_message[:200]}",
             )
             _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
+            _busy_if_rate_limited(sync.http_status_code)
             raise BillValidationError(
                 _refused(bill, entity, access_token, "Xero rejected the new DRAFT invoice", sync.error_message))
 
@@ -398,7 +417,8 @@ def _update_bill_to_xero(
     sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=True)
 
     try:
-        response = requests.post(
+        response = send(
+            "post",
             f"{XERO_API_BASE}/Invoices/{invoice_id}",
             headers=request_headers,
             json=payload,
@@ -431,6 +451,7 @@ def _update_bill_to_xero(
             f"Update failed: {sync.error_message[:200]}",
         )
         _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
+        _busy_if_rate_limited(sync.http_status_code)
         raise BillValidationError(_refused(bill, entity, access_token, "Xero rejected the update", sync.error_message))
 
     logger.info("_update_bill_to_xero: completed bill=%s sync=%s", bill.id, sync.id)
@@ -545,7 +566,8 @@ def _read_organisation(access_token: str, xero_org_id: str) -> dict | None:
     """Xero's ``Organisation`` for the publish - its lock dates and base currency - or None when
     Xero can't be asked (logged)."""
     try:
-        resp = requests.get(
+        resp = send(
+            "get",
             f"{XERO_API_BASE}/Organisation",
             headers={
                 "Authorization": f"Bearer {access_token}",
@@ -880,6 +902,7 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
         )
 
     upload_idx = 0
+    busy: list[dict] = []  # files Xero refused for its rate limit: sent again in the background
     for ba in bill_attachments:
         att = ba.attachment
 
@@ -927,9 +950,17 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
             upload_idx, xero_filename, content_type, len(file_bytes),
         )
 
-        file_id = _upload_and_associate_bill_attachment(
-            access_token, xero_org_id, invoice_id, xero_filename, file_bytes, content_type,
-        )
+        try:
+            file_id = _upload_and_associate_bill_attachment(
+                access_token, xero_org_id, invoice_id, xero_filename, file_bytes, content_type,
+            )
+        except XeroBusy as refused:
+            busy.append({"bill_attachment_id": str(ba.id), "filename": xero_filename, "data": file_bytes,
+                         "content_type": content_type, "file_id": refused.file_id})
+            upload_idx += 1
+            logger.warning("Xero attachment sync: Xero is busy for file=%s; sent again in the background",
+                           xero_filename)
+            continue
 
         upload_idx += 1
 
@@ -945,6 +976,61 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
             logger.warning(
                 "Xero attachment sync: upload FAILED for file=%s", xero_filename,
             )
+
+    if busy:
+        _resend_attachments_later(str(bill.id), invoice_id, str(entity_id), user_id, xero_org_id, busy)
+
+
+def _resend_attachments_later(bill_id, invoice_id, entity_id, user_id, xero_org_id, items) -> None:
+    """``_resend_attachments`` on its own thread: the publish has answered, the files follow."""
+
+    def _run():
+        try:
+            connection.close()
+            _resend_attachments(bill_id, invoice_id, entity_id, user_id, xero_org_id, items)
+        except Exception as exc:
+            logger.exception("Xero attachment resend: failed for bill=%s", bill_id)
+            record_job_error(ATTACHMENT_JOB, exc, entity_id=entity_id, user_id=user_id)
+        finally:
+            connection.close()
+
+    threading.Thread(target=logctx.carry_context(_run), daemon=True).start()
+    logger.info("Xero attachment resend: %d file(s) of bill=%s queued", len(items), bill_id)
+
+
+def _resend_attachments(bill_id, invoice_id, entity_id, user_id, xero_org_id, items) -> None:
+    """The files Xero refused for its rate limit during a publish (2026-12-23: 9 of LOVE AND PEACE's
+    bills went in without theirs), sent again waiting as long as Xero says (``ratelimit.patient``):
+    uploaded and associated, or only associated when Xero already took the file. A file a later
+    publish has sent meanwhile is left alone. One still refused stays unsent: logged at ERROR and a
+    job_error row (``ATTACHMENT_JOB``) - the next publish of the bill sends every file again."""
+    access_token = resolve_xero_access_token_for_entity(entity_id, user_id)
+    with ratelimit.patient():
+        for item in items:
+            row = BillAttachment.objects.filter(id=item["bill_attachment_id"]).first()
+            if row is None or row.xero_attachment_id:
+                logger.info("Xero attachment resend: file=%s gone or sent since; skipped", item["filename"])
+                continue
+            status = None
+            try:
+                if item["file_id"]:
+                    file_id = item["file_id"] if _associate_file_to_xero_invoice(
+                        access_token, xero_org_id, item["file_id"], invoice_id) else None
+                else:
+                    file_id = _upload_and_associate_bill_attachment(
+                        access_token, xero_org_id, invoice_id, item["filename"], item["data"],
+                        item["content_type"])
+            except XeroBusy:
+                file_id, status = None, 429
+            if not file_id:
+                logger.error("Xero attachment resend: file=%s of bill=%s is not in Xero; the next publish "
+                             "sends it again", item["filename"], bill_id)
+                record_job_error(ATTACHMENT_JOB, XeroRefused(status), entity_id=entity_id, user_id=user_id)
+                continue
+            BillAttachment.objects.filter(id=row.id).update(xero_attachment_id=file_id,
+                                                            xero_filename=item["filename"])
+            logger.info("Xero attachment resend: file=%s of bill=%s is in Xero as %s", item["filename"],
+                        bill_id, file_id)
 
 
 def _get_xero_files_for_invoice(
@@ -970,7 +1056,7 @@ def _get_xero_files_for_invoice(
     }
 
     try:
-        resp = requests.get(url, headers=headers, timeout=30)
+        resp = send("get", url, headers=headers, timeout=30)
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, list):
@@ -1010,7 +1096,8 @@ def _upload_and_associate_bill_attachment(
 ) -> str | None:
     """Upload a file to the Xero Files API and associate it with the invoice.
 
-    Returns the FileId on success, or None on any failure.
+    Returns the FileId on success, or None on any failure. Raises ``XeroBusy`` (with the FileId
+    when only the association was refused) on Xero's rate limit.
     """
 
     file_id = _upload_file_to_xero_files_api(
@@ -1019,9 +1106,12 @@ def _upload_and_associate_bill_attachment(
     if not file_id:
         return None
 
-    associated = _associate_file_to_xero_invoice(
-        access_token, xero_org_id, file_id, invoice_id,
-    )
+    try:
+        associated = _associate_file_to_xero_invoice(
+            access_token, xero_org_id, file_id, invoice_id,
+        )
+    except XeroBusy:
+        raise XeroBusy(file_id) from None
     if associated:
         return file_id
 
@@ -1045,7 +1135,7 @@ def _delete_xero_file(access_token: str, xero_org_id: str, file_id: str) -> None
     }
 
     try:
-        resp = requests.delete(url, headers=headers, timeout=30)
+        resp = send("delete", url, headers=headers, timeout=30)
         if resp.status_code in (200, 204):
             logger.info("Xero file deleted file_id=%s", file_id)
         else:
@@ -1080,7 +1170,7 @@ def _upload_file_to_xero_files_api(
     files = {filename: (filename, file_bytes, content_type)}
 
     try:
-        resp = requests.post(url, headers=headers, files=files, timeout=60)
+        resp = send("post", url, headers=headers, files=files, timeout=60)
         if resp.status_code in (200, 201):
             data = resp.json()
             file_id = data.get("FileId") or data.get("Id") or ""
@@ -1096,6 +1186,8 @@ def _upload_file_to_xero_files_api(
             "Xero file upload failed filename=%s status=%s body=%s",
             filename, resp.status_code, resp.text[:500],
         )
+        if resp.status_code == 429:
+            raise XeroBusy
         return None
     except requests.RequestException as exc:
         logger.error("Xero file upload request failed filename=%s: %s", filename, exc)
@@ -1125,7 +1217,7 @@ def _associate_file_to_xero_invoice(
     }
 
     try:
-        resp = requests.post(url, headers=headers, json=body, timeout=30)
+        resp = send("post", url, headers=headers, json=body, timeout=30)
         if resp.status_code in (200, 201):
             logger.info("Xero file associated file_id=%s invoice_id=%s", file_id, invoice_id)
             return True
@@ -1133,6 +1225,8 @@ def _associate_file_to_xero_invoice(
             "Xero file association failed file_id=%s invoice_id=%s status=%s body=%s",
             file_id, invoice_id, resp.status_code, resp.text[:500],
         )
+        if resp.status_code == 429:
+            raise XeroBusy
         return False
     except requests.RequestException as exc:
         logger.error(
@@ -1401,10 +1495,14 @@ def upload_bankslip_to_xero(
             upload_idx, xero_filename, content_type, len(file_bytes),
         )
 
-        file_id = _upload_and_associate_bill_attachment(
-            access_token, xero_org_id, invoice_id,
-            xero_filename, file_bytes, content_type,
-        )
+        try:
+            file_id = _upload_and_associate_bill_attachment(
+                access_token, xero_org_id, invoice_id,
+                xero_filename, file_bytes, content_type,
+            )
+        except XeroBusy:
+            logger.warning("Xero bankslip sync: Xero is busy for file=%s", xero_filename)
+            file_id = None
 
         upload_idx += 1
 

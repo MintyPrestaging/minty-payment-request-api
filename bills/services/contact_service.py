@@ -28,6 +28,7 @@ from minty_db.models import Entity, XeroContact, XeroContactSync
 from minty_shared import names
 
 from bills.services.books import minty_on_its_own
+from bills.services.xero_http import XERO_BUSY, send
 from bills.services.xero_token_service import resolve_xero_access_token_for_entity
 from core.exceptions import BillValidationError
 
@@ -57,7 +58,7 @@ def _fetch_contacts_from_xero(access_token: str, xero_org_id: str) -> list[dict]
             "Accept": "application/json",
         }
         try:
-            resp = requests.get(url, headers=headers, timeout=30)
+            resp = send("get", url, headers=headers, timeout=30)
         except requests.RequestException as exc:
             logger.warning("Xero contacts request failed: %s", exc)
             break
@@ -327,7 +328,10 @@ def _kept_in_minty(entity: Entity, name: str) -> dict:
 
 
 def _xero_refusal(resp, fallback: str = "Xero rejected the new contact. Check the name and try again.") -> str:
-    """Xero's own reason for a refused contact, as a sentence for the person."""
+    """Xero's own reason for a refused contact, as a sentence for the person; ``XERO_BUSY`` for its
+    rate limit (2026-12-23)."""
+    if getattr(resp, "status_code", None) == 429:
+        return XERO_BUSY
     try:
         err_json = resp.json()
         msg = err_json.get("Detail") or err_json.get("Message")
@@ -355,7 +359,8 @@ def _search_xero(xero_org_id: str, access_token: str, name: str, held: set) -> l
         return []
     headers = {"Authorization": f"Bearer {access_token}", "Xero-Tenant-Id": xero_org_id, "Accept": "application/json"}
     try:
-        resp = requests.get(
+        resp = send(
+            "get",
             f"{_xero_api_base()}/Contacts",
             headers=headers,
             params={"searchTerm": names.search_term(name), "page": 1},
@@ -438,7 +443,8 @@ def xero_contact_for(
         "Content-Type": "application/json",
     }
     try:
-        resp = requests.post(
+        resp = send(
+            "post",
             f"{_xero_api_base()}/Contacts",
             headers=headers,
             json={"Contacts": [{"Name": name, "IsCustomer": False, "IsSupplier": True}]},
@@ -503,7 +509,8 @@ def xero_contact_status(xero_org_id: str, access_token: str, guid: str) -> dict 
     """Xero's contact ``guid`` (``ContactStatus``, ``MergedToContactID`` - returned when a contact is
     fetched by its id), or None when Xero no longer has it. Raises ``BillValidationError``."""
     try:
-        resp = requests.get(
+        resp = send(
+            "get",
             f"{_xero_api_base()}/Contacts/{guid}",
             headers={"Authorization": f"Bearer {access_token}", "Xero-Tenant-Id": xero_org_id, "Accept": "application/json"},
             timeout=30,
@@ -515,7 +522,7 @@ def xero_contact_status(xero_org_id: str, access_token: str, guid: str) -> dict 
         return None
     if resp.status_code != 200:
         logger.warning("Xero contact check returned %s for %s", resp.status_code, guid)
-        raise XeroUnreachable(XERO_NO_ANSWER)
+        raise XeroUnreachable(XERO_BUSY if resp.status_code == 429 else XERO_NO_ANSWER)
     try:
         contacts = (resp.json() or {}).get("Contacts") or []
     except ValueError:

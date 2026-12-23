@@ -548,12 +548,15 @@ def publish_bill_endpoint(request, bill_id: str):
         return 409, {"detail": str(refused)}
     except XeroUnreachable as unreachable:
         return 503, {"detail": str(unreachable)}
-    result = publish_bill_to_xero(
-        bill_id=bill_id,
-        entity_id=request.entity_id,
-        user_id=str(request.auth_user.id),
-        access_token=access_token or "",
-    )
+    try:
+        result = publish_bill_to_xero(
+            bill_id=bill_id,
+            entity_id=request.entity_id,
+            user_id=str(request.auth_user.id),
+            access_token=access_token or "",
+        )
+    except XeroUnreachable as unreachable:  # Xero busy (its rate limit) after the waits, 2026-12-23
+        return 503, {"detail": str(unreachable)}
 
     # Do not take the service's word for it. Every failure path in
     # publish_bill_to_xero raises today, but the endpoint returning 200 is

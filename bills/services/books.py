@@ -11,6 +11,8 @@ import requests
 from django.utils import timezone
 from minty_db.models import AccountInfo, Entity, XeroAccount
 
+from bills.services.xero_http import send
+
 logger = logging.getLogger("minty-api")
 
 NOT_IN_XERO = "This entity keeps its books in Minty and isn't connected to Xero, so there's nowhere to publish to."
@@ -87,9 +89,9 @@ def _restored_in_xero(entity_id, org: str, token: Callable[[], str | None], acco
         logger.warning("Publish: no Xero token to check archived account %s", guid)
         return False
     try:
-        response = requests.get(f"{XERO_API_BASE}/Accounts/{guid}",
-                                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json",
-                                         "Xero-Tenant-Id": org}, timeout=ACCOUNT_TIMEOUT)
+        response = send("get", f"{XERO_API_BASE}/Accounts/{guid}",
+                        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json",
+                                 "Xero-Tenant-Id": org}, timeout=ACCOUNT_TIMEOUT)
     except requests.RequestException as exc:
         logger.warning("Publish: Xero unreachable checking archived account %s: %s", guid, exc)
         return False
@@ -195,9 +197,9 @@ def _refresh_copy(entity_id, org: str, access_token: str, account: AccountInfo) 
     if not guid:
         return
     try:
-        response = requests.get(f"{XERO_API_BASE}/Accounts/{guid}",
-                                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json",
-                                         "Xero-Tenant-Id": org}, timeout=ACCOUNT_TIMEOUT)
+        response = send("get", f"{XERO_API_BASE}/Accounts/{guid}",
+                        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json",
+                                 "Xero-Tenant-Id": org}, timeout=ACCOUNT_TIMEOUT)
     except requests.RequestException as exc:
         logger.warning("Publish: Xero unreachable refreshing refused account %s: %s", guid, exc)
         return
