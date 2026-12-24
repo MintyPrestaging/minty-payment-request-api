@@ -75,6 +75,15 @@ exact-match rules: `bills/tests/test_contact_*.py`. One cache row per Xero conta
 (`uq_xcs_entity_contact`, 2026-11-03): when Minty's sync stored the contact between the look-up
 and the insert, that row is the contact (`bills/tests/test_xero_unique_keys.py`).
 
+**A contact archived in Xero is off the list (2026-12-24, TESTING: "24 Locks" stayed offered).**
+Xero's live list leaves archived contacts out, but the rows it didn't return were added back (a
+contact just made can lag in Xero's list), so an archived one came back. accounts-api's sync notes
+it on its copy (`xero_contact.status` = `ARCHIVED`), and `_not_archived_in_xero` leaves such rows
+out of that add-back and of the database fallback. Its publish is refused anyway (the user,
+2026-12-11); `POST` of its name still returns that supplier (`held_contact`), never a second one.
+Restored in Xero, the next sync sets the copy back to `ACTIVE` and it is listed again
+(`test_a_contact_archived_in_xero_is_off_the_picker`).
+
 **Never blocked behind Xero, never a duplicate (owner, 2026-11-12).** `POST` returns the
 company's active supplier of that name when it has one (case, spaces and punctuation ignored -
 `minty_shared.names`, the user 2026-11-23: "7 Eleven" is "7-Eleven"), looked for - like a deleted

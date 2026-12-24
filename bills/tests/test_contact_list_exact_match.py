@@ -277,3 +277,33 @@ def test_duplicate_display_names_collapsed_to_one_row(db, test_entity, test_user
     assert len(contacts) == 1
     assert contacts[0]["xero_contact_id"] == "xid-a"
     assert contacts[0]["name"] == "Same Name"
+
+
+@pytest.mark.django_db
+def test_a_contact_archived_in_xero_is_off_the_picker(connected_entity, user_with_token, test_user_entity):
+    """Xero's live list leaves archived contacts out, and the rows it didn't return are added back
+    (a contact just made may lag in Xero's list) - so an archived one came back (TESTING, 2026-12-24:
+    "24 Locks"). accounts-api's sync notes it on its copy (xero_contact.status = ARCHIVED): left out,
+    live and from the database alike. One just made, not in Xero's list yet, is still added. Its
+    publish is refused anyway (the user, 2026-12-11)."""
+    from minty_db.models import XeroContact
+
+    eid = connected_entity.id
+    copy = XeroContact.objects.create(entity_id=eid, xero_org_id="org-abc", xero_guid="xero-locks",
+                                      name="24 Locks", status="ARCHIVED")
+    XeroContactSync.objects.create(id=_uid("locks"), entity_id=eid, xero_contact_id="xero-locks",
+                                   xero_org_id="org-abc", name="24 Locks", xero_contact_link_id=copy.id)
+    XeroContactSync.objects.create(id=_uid("fresh"), entity_id=eid, xero_contact_id="xero-fresh",
+                                   xero_org_id="org-abc", name="Fresh Ltd")
+
+    with patch("bills.services.contact_service.requests.get", return_value=_mock_xero_ok()):
+        live = _module2_result_names(eid, user_with_token.id)
+    with patch("bills.services.contact_service.requests.get", return_value=_mock_xero_fail()):
+        fallback = _module2_result_names(eid, user_with_token.id)
+
+    assert "24 Locks" not in live and "Fresh Ltd" in live
+    assert "24 Locks" not in fallback and "Fresh Ltd" in fallback
+
+    XeroContact.objects.filter(id=copy.id).update(status="ACTIVE")  # restored in Xero, next sync
+    with patch("bills.services.contact_service.requests.get", return_value=_mock_xero_fail()):
+        assert "24 Locks" in _module2_result_names(eid, user_with_token.id)

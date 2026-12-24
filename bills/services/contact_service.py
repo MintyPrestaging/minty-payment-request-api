@@ -22,7 +22,7 @@ import uuid
 import requests
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from minty_db.models import Entity, XeroContact, XeroContactSync
 from minty_shared import names
@@ -175,6 +175,16 @@ def xero_org_scope(xero_org_id) -> Q:
     )
 
 
+def _not_archived_in_xero(qs):
+    """``qs`` less the contacts archived in Xero: accounts-api's sync notes one on its copy
+    (``xero_contact.status``), since Xero's list leaves it out (TESTING, 2026-12-24: "24 Locks" stayed
+    offered). Its publish is refused anyway (the user, 2026-12-11); ``held_contact`` still finds it, so
+    "+ Add" of its name is that supplier, never a second one."""
+    archived = XeroContact.objects.filter(entity_id=OuterRef("entity_id"), xero_org_id=OuterRef("xero_org_id"),
+                                          xero_guid=OuterRef("xero_contact_id"), status="ARCHIVED")
+    return qs.filter(~Exists(archived))
+
+
 def _merge_db_contacts_missing_from_live(
     live_contacts: list[dict],
     entity_id: str,
@@ -191,7 +201,8 @@ def _merge_db_contacts_missing_from_live(
         for c in live_contacts
         if (c.get("xero_contact_id") or "").strip()
     }
-    qs = XeroContactSync.objects.filter(entity_id=entity_id, record_status="active", merged_into__isnull=True)
+    qs = _not_archived_in_xero(
+        XeroContactSync.objects.filter(entity_id=entity_id, record_status="active", merged_into__isnull=True))
     if xero_org_id is not None:
         # None means "caller did not scope this" and keeps the unfiltered
         # behaviour; the production caller always passes the entity org.
@@ -277,9 +288,9 @@ def get_entity_bill_contacts(
 
     if contacts is None:
         logger.info("Falling back to DB contacts for entity %s", entity_id)
-        qs = XeroContactSync.objects.filter(
+        qs = _not_archived_in_xero(XeroContactSync.objects.filter(
             entity_id=entity_id, record_status="active", merged_into__isnull=True
-        ).filter(xero_org_scope(xero_org_id))
+        )).filter(xero_org_scope(xero_org_id))
         if category:
             categories = [c.strip() for c in category.split(",") if c.strip()]
             qs = qs.filter(category__in=categories)
