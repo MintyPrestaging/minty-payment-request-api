@@ -107,6 +107,18 @@ is uploaded and associated. It never deletes and never sends the invoice again (
 its invoice). 200 with the bill, 409 not published / being published, 422, 503 `Retry-After` when
 Xero is busy. An audit line names the files.
 
+**The repair, `python manage.py upload_missing_xero_files` (2026-12-24; NOT run yet - after the next
+release, on the owner's yes):** the published bills whose files never reached Xero before Upload
+again existed (73 bills / 91 files on production by 23 Dec; the list keeps growing until the
+release, so it is found when the command runs). Without `--apply` it only lists them, by company
+and Payment No. with the invoice number and the count: no Xero call, nothing written. `--entity <id>`
+(repeatable) narrows it. `--apply` runs Upload again's logic on each (an audit row with no user - a
+system action), waiting out Xero's limit (`ratelimit.patient`) inside the organisation's budget. A
+company not connected to Xero is listed and skipped; one whose connection Xero refuses is skipped
+from that bill on. It ends in an error naming every file still not in Xero. On the 21 Dec copy
+(`production-backup`): 41 bills / 41 files to send, and one disconnected company with 27 more.
+Tests: `test_upload_missing_command.py`.
+
 ## Chart of accounts and contacts
 
 Minty syncs `entity_bill_account_xero` (the account-code picker) and `xero_contact_sync`
