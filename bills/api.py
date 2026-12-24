@@ -29,11 +29,11 @@ from bills.schemas import (
     MissingAttachmentsOut,
     PublishedBillOut,
     PublishManyIn,
-    PublishManyOut,
+    PublishQueuedOut,
     ReturnBillIn,
     SuggestedReferenceOut,
 )
-from bills.services import bill_csv, chart_view, invoice_reader
+from bills.services import bill_csv, chart_view, invoice_reader, publish_queue
 from bills.services.attachment_service import (
     _get_s3_client,
     delete_attachment,
@@ -151,6 +151,7 @@ def _bill_to_out(bill: Bill) -> dict:
         "attachments": attachments,
         "line_items": line_items,
         "xero_files_missing": files_missing_in_xero(bill),
+        **dict(zip(("publishing", "publish_refused_reason"), publish_queue.for_bill(bill), strict=True)),
     }
 
 
@@ -291,9 +292,9 @@ def list_bills(request, filters: Query[BillFilterQuery]):
         Subquery(XeroContactSync.objects.filter(id=OuterRef("contact_id")).values("name")[:1]),
         "contact_name",
     )
-    qs = Bill.objects.filter(entity_id=request.entity_id).annotate(
+    qs = publish_queue.with_publish_state(Bill.objects.filter(entity_id=request.entity_id).annotate(
         paid_at=completed_payment_date, supplier_name=supplier,
-    )
+    ))
 
     if filters.status:
         qs = qs.filter(status=filters.status)
@@ -357,6 +358,7 @@ def list_bills(request, filters: Query[BillFilterQuery]):
             "created_at": b.created_at,
             "uploaded_by": b.uploaded_by,
             "paid_at": b.paid_at,
+            **dict(zip(("publishing", "publish_refused_reason"), publish_queue.state_of(b), strict=True)),
         }
         for b in bills
     ]
@@ -526,24 +528,22 @@ def return_bill(request, bill_id: str, payload: ReturnBillIn):
 
 @bills_router.post(
     "/publish/",
-    response={200: PublishManyOut, 422: ErrorOut},
-    summary="Publish many bills to Xero at once",
+    response={202: PublishQueuedOut, 422: ErrorOut},
+    summary="Publish many bills to Xero in the background",
 )
 def publish_many_endpoint(request, body: PublishManyIn, response: HttpResponse):
-    """Bulk Publish (Step 2 of the bulk-publish fix, 2026-12-24): new invoices go to Xero in batches
-    of 50 and their files follow in the background; each bill's outcome is in the answer, never one
-    refusal for all. ``Retry-After`` when Xero was busy for some (``failed[].busy``)."""
-    from bills.services.xero_bulk_publish import publish_bills
-
+    """Bulk Publish in the background (2026-12-24): each bill is checked at the door and the rest are
+    queued; a job on the server publishes them (batches of 50, Xero's busy waited out, files after) and
+    writes each refusal on its bill - the person can leave the page (``services/publish_queue.py``)."""
     check_not_system_superuser(request, "publish bills")
     check_publish_xero(request.entity_role)
     user_id = str(request.auth_user.id)
     # no usable Xero sign-in refuses the whole request (422), as a single publish does
-    access_token = resolve_xero_access_token_for_entity(request.entity_id, user_id)
-    result = publish_bills([str(b) for b in body.bill_ids], request.entity_id, user_id, access_token)
-    if any(f.get("busy") for f in result["failed"]):
-        response["Retry-After"] = str(RETRY_AFTER_SECONDS)
-    return result
+    resolve_xero_access_token_for_entity(request.entity_id, user_id)
+    queued, failed = publish_queue.accept(body.bill_ids, str(request.entity_id), user_id)
+    if queued:
+        publish_queue.start(queued, str(request.entity_id), user_id)
+    return 202, {"queued": queued, "failed": failed}
 
 
 @bills_router.post(
@@ -558,6 +558,8 @@ def publish_bill_endpoint(request, bill_id: str, response: HttpResponse):
     check_not_system_superuser(request, "publish bills")
     try:
         with publishing(bill_id):
+            if publish_queue.is_queued(bill_id):  # a bulk publish has it (2026-12-24)
+                return 409, {"detail": publish_queue.QUEUED_ALREADY}
             return _publish(request, bill_id, response)
     except PublishInProgress as busy:
         return 409, {"detail": str(busy)}

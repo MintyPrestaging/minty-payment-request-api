@@ -296,6 +296,10 @@ class BillAudit(models.Model):
         CANCELLED = "cancelled", "Cancelled"
         STATUS_CHANGED = "status_changed", "Status Changed"
         PUBLISHED_TO_XERO = "published_to_xero", "Published to Xero"
+        # bulk publish in the background (2026-12-24, bills/services/publish_queue.py; free text in
+        # bill_audit.action, no schema change): accepted for the job, and the job's refusal
+        PUBLISH_QUEUED = "publish_queued", "Queued for Xero"
+        PUBLISH_REFUSED = "publish_refused", "Not published to Xero"
         ATTACHMENT_UPLOADED = "attachment_uploaded", "Attachment Uploaded"
         ATTACHMENT_DELETED = "attachment_deleted", "Attachment Deleted"
         # one per file a save is about to upload, and one per upload that failed (2026-12-11,

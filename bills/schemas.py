@@ -231,6 +231,8 @@ class BillOut(Schema):
     # a published bill's files with no Xero file id (2026-12-24: "Published, but 1 attachment
     # didn't upload" + Upload again); 0 when not published
     xero_files_missing: int = 0
+    publishing: bool = False
+    publish_refused_reason: str | None = None
 
 
 class PublishedBillOut(BillOut):
@@ -258,6 +260,14 @@ class PublishRefusedOut(Schema):
     contact: RestoredContactOut | None = None
 
 
+class PublishQueuedOut(Schema):
+    """Bulk publish in the background (2026-12-24): the bills queued for the job, and those refused at
+    the door (not found, a draft, already publishing)."""
+
+    queued: list[str]
+    failed: list[PublishRefusedOut] = []
+
+
 class PublishManyOut(Schema):
     published: list[str]
     restored_contacts: list[RestoredContactOut] = []
@@ -283,6 +293,9 @@ class BillListOut(Schema):
     created_at: datetime
     uploaded_by: IdStrOrNone = None  # NULL for an unattended (system) write
     paid_at: date | None
+    #: bulk publish in the background (2026-12-24): queued and not done yet, or why the job refused it
+    publishing: bool = False
+    publish_refused_reason: str | None = None
 
 
 class BillExportIn(Schema):

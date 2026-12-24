@@ -125,13 +125,35 @@ from that bill on. It ends in an error naming every file still not in Xero. On t
 (`production-backup`): 41 bills / 41 files to send, and one disconnected company with 27 more.
 Tests: `test_upload_missing_command.py`.
 
-## Bulk publish in batches (2026-12-24, Step 2)
+## Bulk publish in the background (2026-12-24)
 
-**`POST /api/v1/bills/publish/`** `{"bill_ids": [...]}` (1-200 uuids; the publish's permission;
-`bills/services/xero_bulk_publish.py` `publish_bills`) answers 200 with each bill's outcome:
+**`POST /api/v1/bills/publish/`** `{"bill_ids": [...]}` (1-200 uuids; the publish's permission) answers
+**202 at once** `{queued: [ids], failed: [{id, detail, status}]}` (`bills/services/publish_queue.py`):
+each bill is checked at the door - not this company's 404, a draft 409, one already publishing (queued,
+or a single publish holding its lock) 409 "This payment request is being published already." - and the
+rest are queued for a job on a server thread (`run_job`, `ratelimit.patient`), so the person can leave
+the page. The job runs `publish_bills` below, sends the bills Xero stayed busy for again
+(`RETRY_AFTER_SECONDS` apart, `ROUNDS` = 3 tries, then refused with Xero's busy sentence), and writes
+every refusal on its bill. No Xero sign-in still refuses the whole request (422); a sign-in lost
+before the job runs refuses each bill with the reconnect sentence. A job that breaks records a
+`job_error` and refuses what it didn't finish.
+
+- **State, no schema change:** the bill's audit (free text in `bill_audit.action`, as
+  `expected_files`): `publish_queued` at the door, `publish_refused` (Minty's sentence) from the job,
+  and the outcome rows `published_to_xero` already writes. A bill is publishing while the newest of
+  these is `publish_queued` and younger than `STALE` (10 min); older, the server was restarted under it
+  (a deploy) and it reads "The publish was interrupted. Publish it again."
+- **What the list and the bill read:** `publishing: bool` and `publish_refused_reason` (only while not
+  published) on `GET /bills/` (one annotated query, `with_publish_state`) and on the bill's detail.
+- A single publish (`POST /bills/{id}/publish/`) of a queued bill answers 409 with the same sentence;
+  single publish stays synchronous.
+- Tests: `test_publish_queue.py`.
+
+### What the job does for each run (`publish_bills`)
+
+`bills/services/xero_bulk_publish.py` `publish_bills` answers each bill's outcome:
 `{published, restored_contacts, failed: [{id, detail, status, busy?, code?, contact?}],
-files_uploading}`, and `Retry-After` when Xero was busy for some (`busy: true`, the web sends those
-again). `status` is what a publish of that bill alone would have answered (404 not this company's,
+files_uploading}` (`busy: true`: Xero was busy, the job sends those again). `status` is what a publish of that bill alone would have answered (404 not this company's,
 409 a draft (never submitted, checked first) / being published / supplier archived in Xero (`code: contact_archived`) / name clash, 422 a
 refusal, 503 busy or unreachable). No Xero sign-in refuses the whole request (422), as a single
 publish does. What it does, for 20 new bills with about one file each about 26 Xero calls instead of
@@ -160,12 +182,19 @@ about 125:
   meanwhile is left to that publish), without the file list and deletes a new invoice doesn't need
   (`_upload_bill_attachments_to_xero(fresh=True)`; a single first publish skips them too). A file
   still not in Xero shows "Upload again" on the bill.
+- **One call per file on a new invoice (2026-12-24):** `PUT /Invoices/{id}/Attachments/{FileName}`
+  with the raw bytes (`_attach_to_new_invoice`) - TESTING's check on the demo company found its
+  `AttachmentID` IS the Files API FileId (`GET Files/{id}` 200, listed in the invoice's associations),
+  and 3 MB and 5 MB PDFs accepted. The id is kept as before (`xero_attachment_id`). The same name sent
+  again replaces the file there (and deletes the old one), so only the publish's unique slot names go
+  (`{invoice}_PAYMENTREQUEST[_n].ext`). Refused (any status but 429), the Files API's upload +
+  associate as before; 429 sends the file again in the background. Republish, Upload again and the
+  repair command keep the Files API. 20 new bills with about one file each: about 26 Xero calls.
 
 Xero's docs (its OpenAPI spec, 2026-12-24) confirm `summarizeErrors` and `Idempotency-Key` (128
-characters at most); they are silent on the batch size (Xero's guidance is about 50) and on whether
-an Accounting API attachment's id is the Files API's FileId - so files stay on the Files API (upload
-+ associate), which Upload again and the repair command read by FileId. **To confirm on the demo
-company:** a batch with one refused invoice, the answer's order, and a resend with the same key.
+characters at most); they are silent on the batch size (Xero's guidance is about 50). Checked on the
+demo company (TESTING, 2026-12-24): batches of 29 and 6 with refusals, each refusal on its own bill.
+**Not yet tried there:** a full batch of 50 and a resend with the same key.
 
 A 429's empty body now reads "Xero's rate limit: too many calls for this organisation just now
 (429)." on the sync row and in the history (`XERO_RATE_LIMITED`; TESTING on dev-*, 2026-12-24 saw

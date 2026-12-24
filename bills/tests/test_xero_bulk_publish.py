@@ -323,21 +323,7 @@ def test_the_files_go_bill_by_bill_as_new_invoices_and_one_failure_stops_nothing
 # ---- the endpoint ------------------------------------------------------------------------------------
 
 
-@pytest.mark.django_db
-def test_the_endpoint_answers_each_bill_and_says_when_to_try_again(api_client, auth_headers, test_user_entity):
-    answer = {"published": ["a"], "restored_contacts": [], "files_uploading": 1,
-              "failed": [{"id": "b", "detail": xero_http.XERO_BUSY, "status": 503, "busy": True}]}
-    with (patch("bills.api.resolve_xero_access_token_for_entity", return_value="tok"),
-          patch("bills.services.xero_bulk_publish.publish_bills", return_value=answer) as sent):
-        import uuid
-
-        ids = [str(uuid.uuid4()), str(uuid.uuid4())]
-        resp = api_client.post("/api/v1/bills/publish/", data=json.dumps({"bill_ids": ids}),
-                               content_type="application/json", **auth_headers)
-    assert resp.status_code == 200, resp.content
-    assert resp["Retry-After"] == str(xero_http.RETRY_AFTER_SECONDS)
-    assert resp.json()["failed"][0]["busy"] is True and resp.json()["files_uploading"] == 1
-    assert sent.call_args.args[0] == ids
+# the endpoint's 202 and its door: test_publish_queue.py (bulk publish in the background, 2026-12-24)
 
 
 @pytest.mark.django_db

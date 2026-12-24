@@ -669,9 +669,25 @@
             ],
             "title": "Paid At"
           },
+          "publish_refused_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publish Refused Reason"
+          },
           "published": {
             "title": "Published",
             "type": "string"
+          },
+          "publishing": {
+            "default": false,
+            "title": "Publishing",
+            "type": "boolean"
           },
           "reference": {
             "title": "Reference",
@@ -794,9 +810,25 @@
             "title": "Line Items",
             "type": "array"
           },
+          "publish_refused_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publish Refused Reason"
+          },
           "published": {
             "title": "Published",
             "type": "string"
+          },
+          "publishing": {
+            "default": false,
+            "title": "Publishing",
+            "type": "boolean"
           },
           "reference": {
             "title": "Reference",
@@ -2646,7 +2678,8 @@
         "title": "PublishManyIn",
         "type": "object"
       },
-      "PublishManyOut": {
+      "PublishQueuedOut": {
+        "description": "Bulk publish in the background (2026-12-24): the bills queued for the job, and those refused at\nthe door (not found, a draft, already publishing).",
         "properties": {
           "failed": {
             "default": [],
@@ -2656,31 +2689,18 @@
             "title": "Failed",
             "type": "array"
           },
-          "files_uploading": {
-            "default": 0,
-            "title": "Files Uploading",
-            "type": "integer"
-          },
-          "published": {
+          "queued": {
             "items": {
               "type": "string"
             },
-            "title": "Published",
-            "type": "array"
-          },
-          "restored_contacts": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/RestoredContactOut"
-            },
-            "title": "Restored Contacts",
+            "title": "Queued",
             "type": "array"
           }
         },
         "required": [
-          "published"
+          "queued"
         ],
-        "title": "PublishManyOut",
+        "title": "PublishQueuedOut",
         "type": "object"
       },
       "PublishRefusedOut": {
@@ -2811,9 +2831,25 @@
             "title": "Line Items",
             "type": "array"
           },
+          "publish_refused_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Publish Refused Reason"
+          },
           "published": {
             "title": "Published",
             "type": "string"
+          },
+          "publishing": {
+            "default": false,
+            "title": "Publishing",
+            "type": "boolean"
           },
           "reference": {
             "title": "Reference",
@@ -4238,7 +4274,7 @@
     },
     "/api/v1/bills/publish/": {
       "post": {
-        "description": "Bulk Publish (Step 2 of the bulk-publish fix, 2026-12-24): new invoices go to Xero in batches\nof 50 and their files follow in the background; each bill's outcome is in the answer, never one\nrefusal for all. ``Retry-After`` when Xero was busy for some (``failed[].busy``).",
+        "description": "Bulk Publish in the background (2026-12-24): each bill is checked at the door and the rest are\nqueued; a job on the server publishes them (batches of 50, Xero's busy waited out, files after) and\nwrites each refusal on its bill - the person can leave the page (``services/publish_queue.py``).",
         "operationId": "bills_api_publish_many_endpoint",
         "parameters": [],
         "requestBody": {
@@ -4252,15 +4288,15 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PublishManyOut"
+                  "$ref": "#/components/schemas/PublishQueuedOut"
                 }
               }
             },
-            "description": "OK"
+            "description": "Accepted"
           },
           "422": {
             "content": {
@@ -4278,7 +4314,7 @@
             "BearerAuth": []
           }
         ],
-        "summary": "Publish many bills to Xero at once",
+        "summary": "Publish many bills to Xero in the background",
         "tags": [
           "Bills"
         ]
