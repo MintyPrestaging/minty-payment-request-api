@@ -1,3 +1,4 @@
+import json
 import logging
 
 from botocore.exceptions import ClientError
@@ -554,15 +555,44 @@ def publish_many_endpoint(request, body: PublishManyIn, response: HttpResponse):
 def publish_bill_endpoint(request, bill_id: str, response: HttpResponse):
     """Build the Xero ACCPAY invoice, send it, upload attachments, and log everything. One publish of
     a bill at a time (409); a 503 (Xero busy or unreachable) says when to try again (``Retry-After``,
-    2026-12-24 - Bulk Publish tries again by itself)."""
+    2026-12-24 - Bulk Publish tries again by itself).
+
+    The body is empty, ``{}`` or ``{"recreate": true}`` - the bill page's Republish after a 409
+    ``xero_deleted``: a bill deleted or voided in Xero is made again (2026-12-24); any other body is a
+    422. A bill paid or deleted in Xero answers 409 with ``code`` ``xero_paid`` / ``xero_deleted``
+    (``core/exceptions.py``)."""
     check_not_system_superuser(request, "publish bills")
+    recreate = _recreate_asked(request)
     try:
         with publishing(bill_id):
             if publish_queue.is_queued(bill_id):  # a bulk publish has it (2026-12-24)
                 return 409, {"detail": publish_queue.QUEUED_ALREADY}
-            return _publish(request, bill_id, response)
+            return _publish(request, bill_id, response, recreate)
     except PublishInProgress as busy:
         return 409, {"detail": str(busy)}
+
+
+BAD_PUBLISH_BODY = "That publish request didn't look right. Mind refreshing the page and trying again?"
+
+
+def _recreate_asked(request) -> bool:
+    """``recreate`` of a single publish's JSON body; anything but nothing, ``{}`` or
+    ``{"recreate": bool}`` refuses (422) before anything is read or sent. A body that isn't JSON
+    (a form post with no fields) asks nothing."""
+    if request.content_type != "application/json":
+        return False
+    raw = (request.body or b"").strip()
+    if not raw:
+        return False
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise BillValidationError(BAD_PUBLISH_BODY) from None
+    if body == {}:
+        return False
+    if isinstance(body, dict) and set(body) == {"recreate"} and isinstance(body["recreate"], bool):
+        return body["recreate"]
+    raise BillValidationError(BAD_PUBLISH_BODY)
 
 
 def _xero_503(response: HttpResponse, detail: str):
@@ -570,7 +600,7 @@ def _xero_503(response: HttpResponse, detail: str):
     return 503, {"detail": detail}
 
 
-def _publish(request, bill_id: str, response: HttpResponse):
+def _publish(request, bill_id: str, response: HttpResponse, recreate: bool = False):
     check_publish_xero(request.entity_role)
     bill = _get_bill_or_404(bill_id, request.entity_id)
     if bill.status == Bill.Status.DRAFT:  # never submitted: never an invoice (the user, 2026-12-24)
@@ -607,6 +637,7 @@ def _publish(request, bill_id: str, response: HttpResponse):
             entity_id=request.entity_id,
             user_id=str(request.auth_user.id),
             access_token=access_token or "",
+            recreate=recreate,
         )
     except XeroUnreachable as unreachable:  # Xero busy (its rate limit) after the waits, 2026-12-23
         return _xero_503(response, str(unreachable))

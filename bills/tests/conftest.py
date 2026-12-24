@@ -52,26 +52,49 @@ def xero_organisation(monkeypatch):
     """Xero's ``GET /Organisation`` for the publish (its lock dates and base currency, 2026-11-24),
     answered here so no test reaches Xero: ``{"BaseCurrency": "HKD"}`` by default - set a key to
     change the answer, ``fail`` to an exception or a status code to make it fail. Any other GET goes
-    to whatever ``requests.get`` is (a test's own patch inside the test still wins)."""
+    to whatever ``requests.get`` is (a test's own patch inside the test still wins).
+
+    Xero's bills too (2026-12-24), so no publish test reaches Xero: ``invoices`` answers
+    ``GET /Invoices/{id}`` (a dict: Xero holds it; an int: that status; absent: 503, no answer) and
+    ``found`` the lookup ``GET /Invoices?...`` (a list, or an int status); each call lands in
+    ``asked``."""
     from unittest.mock import MagicMock
 
     state = {"Name": "Acme Ltd", "BaseCurrency": "HKD", "fail": None}
+    bills = {"invoices": {}, "found": [], "asked": []}
     real_get = requests.get
 
+    def _json(status, body):
+        resp = MagicMock()
+        resp.status_code = status
+        resp.json.return_value = body
+        resp.text = "{}"
+        resp.headers = {}
+        return resp
+
     def answer(url, *args, **kwargs):
-        if not str(url).endswith("/Organisation"):
+        url = str(url)
+        if "/Invoices" in url:
+            bills["asked"].append((url, kwargs.get("params")))
+            if url.endswith("/Invoices"):
+                found = bills["found"]
+                return _json(found, {}) if isinstance(found, int) else _json(200, {"Invoices": list(found)})
+            held = bills["invoices"].get(url.rsplit("/", 1)[-1], 503)
+            return _json(held, {}) if isinstance(held, int) else _json(200, {"Invoices": [held]})
+        if not url.endswith("/Organisation"):
             return real_get(url, *args, **kwargs)
         if isinstance(state["fail"], Exception):
             raise state["fail"]
         resp = MagicMock()
         resp.status_code = state["fail"] or 200
-        org = {k: v for k, v in state.items() if k != "fail" and v is not None}
+        org = {k: v for k, v in state.items() if k not in ("fail", "bills") and v is not None}
         org["OrganisationID"] = (kwargs.get("headers") or {}).get("Xero-Tenant-Id")
         resp.json.return_value = {"Organisations": [org]}
         resp.text = "{}"
         return resp
 
     monkeypatch.setattr("bills.services.xero_publish_service.requests.get", answer)
+    state["bills"] = bills
     return state
 
 

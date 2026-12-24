@@ -89,6 +89,30 @@ class PublishInProgress(BillValidationError):
     """Another request is publishing this bill (or sending its files) now - the endpoint answers 409."""
 
 
+#: A republish Xero refused, read back from Xero (2026-12-24, Petty Cash's rule brought here): the
+#: bill has a payment there and Minty's copy differs - Xero never changes a paid bill.
+XERO_PAID = "This payment request has a payment in Xero, so Xero won't change it."
+XERO_PAID_CODE = "xero_paid"
+#: ... the bill was deleted or voided in Xero: made again only when the person asks (the bill page's
+#: Republish, ``recreate``), never by a plain publish or a bulk one.
+XERO_DELETED = "This payment request was deleted or voided in Xero. Republish it from its page to put it back."
+XERO_DELETED_CODE = "xero_deleted"
+#: ... Xero still holds it unpaid but won't take the change, in Minty's words, never Xero's raw text.
+XERO_NOT_CHANGEABLE = "Xero won't change this payment request as it is now. Check it in Xero, then publish again."
+#: A bill Xero may hold already is never sent again unchecked: Xero couldn't say.
+NOT_CHECKED = "Xero didn't say whether it has this payment request already, so it wasn't sent again. Mind trying again?"
+_GONE_STATUSES = {"DELETED", "VOIDED"}
+
+
+class XeroBillRefused(BillValidationError):
+    """A republish refused for what the bill is in Xero (``XERO_PAID_CODE`` / ``XERO_DELETED_CODE``):
+    the endpoint answers 409 with the ``code``, the bill page's dialog reads it."""
+
+    def __init__(self, message: str, code: str):
+        super().__init__(message)
+        self.code = code
+
+
 @contextmanager
 def publishing(bill_id) -> Iterator[None]:
     """One publish (or file re-send) of a bill at a time, across every worker: a session advisory
@@ -214,8 +238,11 @@ def _resolve_xero_content_type(mime_type: str, ext: str) -> str:
 
 
 @logctx.log_step("xero.publish_bill")
-def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_token: str) -> dict:
-    """Publish a bill to Xero, log sync data, and upload attachments."""
+def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_token: str,
+                         recreate: bool = False) -> dict:
+    """Publish a bill to Xero, log sync data, and upload attachments. ``recreate`` (the bill page's
+    Republish after ``XERO_DELETED``): a bill deleted or voided in Xero is made again - once, after
+    asking Xero for a live copy this bill already made."""
 
     logger.info("publish_bill_to_xero: starting bill=%s entity=%s", bill_id, entity_id)
 
@@ -241,10 +268,18 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
 
     if prior_sync and prior_sync.response_invoice_id:
         # Republish — update the existing Xero invoice via POST /Invoices/{InvoiceID}
-        return _update_bill_to_xero(bill, entity, user_id, access_token, prior_sync, lock_dates)
+        return _update_bill_to_xero(bill, entity, user_id, access_token, prior_sync, lock_dates,
+                                    recreate=recreate)
 
     # First publish — create a new Xero invoice via PUT /Invoices
     payload = _build_xero_invoice_payload(bill, entity, lock_dates)
+    if unanswered(bill):
+        # the last create got no answer: Xero may have made it - adopted, never sent twice (2026-12-24)
+        found = _find_or_fail(bill, user_id, payload, access_token, xero_org_id)
+        if found is not None:
+            return _adopt(bill, entity, user_id, payload, found, is_republish=False,
+                          detail=f"Published to Xero. Invoice #{found.get('InvoiceNumber', '')} "
+                                 "(found in Xero: the last try's answer was lost)")
     idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.CREATE_INVOICE, payload)
     sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=False)
 
@@ -398,13 +433,17 @@ def _contact_ready(bill: Bill, entity: Entity, access_token: str, xero_org_id) -
 
 def _update_bill_to_xero(
     bill: Bill, entity: Entity, user_id: str, access_token: str, prior_sync: XeroBillSync,
-    lock_dates=(None, None),
+    lock_dates=(None, None), *, recreate: bool = False,
 ) -> dict:
     """Update an existing Xero invoice via POST /Invoices/{InvoiceID}.
 
     Special case: if the new target status is DRAFT but the prior sync was AUTHORISED,
     Xero will reject a direct status downgrade. Instead we VOID the existing invoice
     and create a brand-new DRAFT invoice, then record the new InvoiceID on the sync row.
+
+    An update (or void) Xero refuses is read back from Xero (2026-12-24, ``_after_refusal``): paid
+    and unchanged is published as it is; paid and changed is ``XERO_PAID``; deleted or voided is
+    ``XERO_DELETED`` unless ``recreate``, which makes it again once.
     """
 
     xero_org_id = entity.xero_org_id
@@ -457,9 +496,20 @@ def _update_bill_to_xero(
                 void_response.json() if void_response.text else {},
                 void_response.text,
             )
+            outcome = None
+            if void_response.status_code in (400, 404):
+                state, found = _read_invoice(access_token, xero_org_id, invoice_id)
+                if state == "gone" and recreate:
+                    # gone already (Minty's earlier void or the accountant's): straight on to the new draft
+                    return _recreate(bill, entity, user_id, access_token, payload, invoice_id)
+                if state == "gone":
+                    outcome = XeroBillRefused(XERO_DELETED, XERO_DELETED_CODE)
+                elif state == "here" and _paid(found):
+                    outcome = XeroBillRefused(XERO_PAID, XERO_PAID_CODE)
+            _fail(bill, user_id, f"Void failed: {(str(outcome) if outcome else error_msg)[:200]}")
             _job_failed(bill, user_id, XeroRefused(void_response.status_code))
             _busy_if_rate_limited(void_response.status_code)
-            raise BillValidationError(_rejected("Xero rejected the VOID request", error_msg))
+            raise outcome or BillValidationError(_rejected("Xero rejected the VOID request", error_msg))
 
         logger.info(
             "_update_bill_to_xero: voided invoice=%s status=%s",
@@ -467,51 +517,11 @@ def _update_bill_to_xero(
         )
 
         # Step 2: Create a brand-new DRAFT invoice (no InvoiceID in the body).
-        idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.UPDATE_INVOICE, payload)
-        sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=True)
-        request_headers = {**request_headers, "Idempotency-Key": idempotency_key}
-
-        try:
-            response = send(
-                "put",
-                f"{XERO_API_BASE}/Invoices",
-                headers=request_headers,
-                json=payload,
-                timeout=30,
-            )
-        except requests.RequestException as exc:
-            _handle_request_exception(sync, bill, user_id, payload, request_headers, exc)
-            # Detail stays in the log: str(exc) on a RequestException carries the
-            # full URL and connection detail, and this reaches a user as a 422.
-            logger.warning("Xero API call failed: %s", exc)
-            raise BillValidationError("I couldn't reach Xero just now. Mind trying again?")
-
-        sync = _update_sync_with_response(sync, response, payload, request_headers)
-
-        if sync.sync_status == XeroBillSync.SyncStatus.SUCCESS:
-            bill.published = Bill.PublishStatus.PUBLISHED
-            bill.save(update_fields=["published", "status", "updated_at"])
-            _snapshot(bill)
-            log_audit(
-                bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
-                f"Voided AUTHORISED invoice and recreated as DRAFT #{sync.response_invoice_number}",
-            )
-            _upload_bill_attachments_to_xero(bill, sync, str(entity.id), user_id, xero_org_id)
-            _upload_existing_bankslips_to_xero(bill, str(entity.id), xero_org_id, user_id)
-        else:
-            bill.published = Bill.PublishStatus.FAILED
-            bill.save(update_fields=["published", "updated_at"])
-            log_audit(
-                bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
-                f"Recreate as DRAFT failed: {sync.error_message[:200]}",
-            )
-            _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
-            _busy_if_rate_limited(sync.http_status_code)
-            raise BillValidationError(
-                _refused(bill, entity, access_token, "Xero rejected the new DRAFT invoice", sync.error_message))
-
-        logger.info("_update_bill_to_xero: completed (void+recreate) bill=%s sync=%s", bill.id, sync.id)
-        return {"bill": bill, "sync_id": str(sync.id)}
+        return _put_new_invoice(
+            bill, entity, user_id, access_token, payload,
+            done="Voided AUTHORISED invoice and recreated as DRAFT #{number}",
+            failed="Recreate as DRAFT failed", prefix="Xero rejected the new DRAFT invoice",
+        )
 
     # Normal update path — status is AUTHORISED, or was already DRAFT in Xero.
     idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.UPDATE_INVOICE, payload)
@@ -546,18 +556,260 @@ def _update_bill_to_xero(
         _upload_bill_attachments_to_xero(bill, sync, str(entity.id), user_id, xero_org_id)
         _upload_existing_bankslips_to_xero(bill, str(entity.id), xero_org_id, user_id)
     else:
-        bill.published = Bill.PublishStatus.FAILED
-        bill.save(update_fields=["published", "updated_at"])
-        log_audit(
-            bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
-            f"Update failed: {sync.error_message[:200]}",
-        )
+        outcome = None
+        if sync.http_status_code in (400, 404):
+            outcome = _after_refusal(bill, entity, user_id, access_token, payload, invoice_id,
+                                     sync.error_message, recreate)
+            if isinstance(outcome, dict):
+                return outcome
+        _fail(bill, user_id, f"Update failed: {(str(outcome) if outcome else sync.error_message)[:200]}")
         _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
         _busy_if_rate_limited(sync.http_status_code)
-        raise BillValidationError(_refused(bill, entity, access_token, "Xero rejected the update", sync.error_message))
+        raise outcome or BillValidationError(
+            _refused(bill, entity, access_token, "Xero rejected the update", sync.error_message))
 
     logger.info("_update_bill_to_xero: completed bill=%s sync=%s", bill.id, sync.id)
     return {"bill": bill, "sync_id": str(sync.id)}
+
+
+def _after_refusal(bill, entity, user_id, access_token, payload, invoice_id, error: str, recreate: bool):
+    """An update Xero refused, read back from Xero: a result (published as it is, or made again),
+    the refusal to raise in Minty's words, or None - Xero's own words stand (it couldn't be read)."""
+    state, found = _read_invoice(access_token, entity.xero_org_id, invoice_id)
+    if state == "gone":
+        if recreate:
+            return _recreate(bill, entity, user_id, access_token, payload, invoice_id)
+        logger.info("publish: bill %s's invoice %s is gone in Xero; asked before it's made again", bill.id, invoice_id)
+        return XeroBillRefused(XERO_DELETED, XERO_DELETED_CODE)
+    if state != "here":
+        return None
+    if _same_invoice(found, payload["Invoices"][0]):
+        return _adopt(bill, entity, user_id, payload, found,
+                      detail=f"Xero invoice #{found.get('InvoiceNumber', '')} is already in Xero as it is "
+                             "(Xero won't change it; nothing to change)")
+    if _paid(found):
+        return XeroBillRefused(XERO_PAID, XERO_PAID_CODE)
+    if "valid status" in (error or "").lower():
+        return BillValidationError(XERO_NOT_CHANGEABLE)
+    return None
+
+
+def _recreate(bill, entity, user_id, access_token, payload, gone_id) -> dict:
+    """The bill gone in Xero made again (asked for): a live copy this bill made already - an answer
+    lost - is adopted instead, and nothing is sent when Xero can't say."""
+    found = _find_or_fail(bill, user_id, payload, access_token, entity.xero_org_id, exclude_id=gone_id)
+    if found is not None:
+        return _adopt(bill, entity, user_id, payload, found,
+                      detail=f"Published to Xero. Invoice #{found.get('InvoiceNumber', '')} "
+                             "(found in Xero: made again before, the answer was lost)")
+    logger.info("publish: bill %s's invoice %s is gone in Xero; made again (asked)", bill.id, gone_id)
+    return _put_new_invoice(
+        bill, entity, user_id, access_token, payload,
+        done="Made again in Xero (it was deleted or voided there). Invoice #{number}",
+        failed="Making it again failed", prefix="Xero rejected the invoice",
+    )
+
+
+def _put_new_invoice(bill, entity, user_id, access_token, payload, *, done: str, failed: str, prefix: str) -> dict:
+    """A new invoice for a bill published before (``PUT /Invoices``), recorded as an update."""
+    xero_org_id = entity.xero_org_id
+    idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.UPDATE_INVOICE, payload)
+    sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=True)
+    request_headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Xero-Tenant-Id": xero_org_id,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Idempotency-Key": idempotency_key,
+    }
+    try:
+        response = send("put", f"{XERO_API_BASE}/Invoices", headers=request_headers, json=payload, timeout=30)
+    except requests.RequestException as exc:
+        _handle_request_exception(sync, bill, user_id, payload, request_headers, exc)
+        # Detail stays in the log: str(exc) on a RequestException carries the
+        # full URL and connection detail, and this reaches a user as a 422.
+        logger.warning("Xero API call failed: %s", exc)
+        raise BillValidationError("I couldn't reach Xero just now. Mind trying again?")
+
+    sync = _update_sync_with_response(sync, response, payload, request_headers)
+    if sync.sync_status != XeroBillSync.SyncStatus.SUCCESS:
+        _fail(bill, user_id, f"{failed}: {sync.error_message[:200]}")
+        _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
+        _busy_if_rate_limited(sync.http_status_code)
+        raise BillValidationError(_refused(bill, entity, access_token, prefix, sync.error_message))
+
+    bill.published = Bill.PublishStatus.PUBLISHED
+    bill.save(update_fields=["published", "status", "updated_at"])
+    _snapshot(bill)
+    log_audit(bill, Audit.Action.PUBLISHED_TO_XERO, user_id, done.format(number=sync.response_invoice_number))
+    _upload_bill_attachments_to_xero(bill, sync, str(entity.id), user_id, xero_org_id)
+    _upload_existing_bankslips_to_xero(bill, str(entity.id), xero_org_id, user_id)
+    logger.info("publish: bill=%s made a new invoice, sync=%s", bill.id, sync.id)
+    return {"bill": bill, "sync_id": str(sync.id)}
+
+
+def _adopt(bill, entity, user_id, payload, inv: dict, *, detail: str, is_republish: bool = True) -> dict:
+    """Xero's bill read back taken as this publish's answer (nothing sent): recorded on its own sync
+    row as a publish keeps it, then the bill's files follow as on any update."""
+    sync = _create_sync_record(bill, user_id, str(uuid.uuid4()), is_republish=is_republish)
+    sync.http_status_code = 200
+    sync.responded_at = datetime.now(UTC)
+    _apply_success(sync, inv, {"Invoices": [inv], "read_from_xero": True})
+    sync.save()
+    XeroBillSyncPayload.objects.create(
+        xero_bill_sync=sync, request_json=payload, response_json={"Invoices": [inv], "read_from_xero": True},
+        request_headers={"Xero-Tenant-Id": str(entity.xero_org_id)},
+    )
+    bill.published = Bill.PublishStatus.PUBLISHED
+    bill.save(update_fields=["published", "status", "updated_at"])
+    _snapshot(bill)
+    log_audit(bill, Audit.Action.PUBLISHED_TO_XERO, user_id, detail)
+    _upload_bill_attachments_to_xero(bill, sync, str(entity.id), user_id, entity.xero_org_id)
+    _upload_existing_bankslips_to_xero(bill, str(entity.id), entity.xero_org_id, user_id)
+    logger.info("publish: bill=%s took Xero's invoice %s as it is, sync=%s", bill.id, sync.response_invoice_id, sync.id)
+    return {"bill": bill, "sync_id": str(sync.id)}
+
+
+def _fail(bill: Bill, user_id: str, detail: str) -> None:
+    bill.published = Bill.PublishStatus.FAILED
+    bill.save(update_fields=["published", "updated_at"])
+    log_audit(bill, Audit.Action.PUBLISHED_TO_XERO, user_id, detail)
+
+
+def _xero_headers(access_token: str, xero_org_id) -> dict:
+    return {"Authorization": f"Bearer {access_token}", "Xero-Tenant-Id": str(xero_org_id),
+            "Accept": "application/json"}
+
+
+def _read_invoice(access_token: str, xero_org_id, invoice_id: str) -> tuple[str, dict | None]:
+    """``(state, bill)`` of a Xero invoice: ``gone`` (404, deleted or voided), ``here`` (with Xero's
+    bill) or ``unknown`` (no answer: nothing is decided on it)."""
+    try:
+        resp = send("get", f"{XERO_API_BASE}/Invoices/{invoice_id}",
+                    headers=_xero_headers(access_token, xero_org_id), timeout=30)
+    except requests.RequestException as exc:
+        logger.warning("publish: invoice %s could not be read back: %s", invoice_id, exc)
+        return "unknown", None
+    if resp.status_code == 404:
+        return "gone", None
+    if resp.status_code != 200:
+        logger.warning("publish: reading invoice %s back answered %s", invoice_id, resp.status_code)
+        return "unknown", None
+    try:
+        found = next(iter((resp.json() or {}).get("Invoices") or []), None)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        return "unknown", None
+    return ("gone" if found.get("Status") in _GONE_STATUSES else "here"), found
+
+
+def _paid(found: dict | None) -> bool:
+    return bool(found) and (found.get("Status") == "PAID" or _decimal(found.get("AmountPaid")) > 0
+                            or _decimal(found.get("AmountCredited")) > 0 or bool(found.get("Payments")))
+
+
+def _decimal(value) -> Decimal:
+    try:
+        return Decimal(str(value or 0)).quantize(Decimal("0.01"))
+    except ArithmeticError:
+        return Decimal("NaN")
+
+
+def _same_id(a, b) -> bool:
+    return str(a or "").strip().lower() == str(b or "").strip().lower()
+
+
+def _day(found: dict, key: str) -> str:
+    """Xero's ``DateString`` / ``DueDateString`` (``2026-04-01T00:00:00``) as ``2026-04-01``."""
+    return str(found.get(f"{key}String") or "")[:10]
+
+
+def _total(lines) -> Decimal:
+    return sum((_decimal(li.get("LineAmount")) for li in lines), Decimal("0.00"))
+
+
+def _same_invoice(found: dict, sent: dict) -> bool:
+    """Xero's bill is what Minty would send: the supplier, dates, numbers, currency and each line
+    (its description, account, tax and amount) - its status and payments aside."""
+    if not (_same_id((found.get("Contact") or {}).get("ContactID"), (sent.get("Contact") or {}).get("ContactID"))
+            and _day(found, "Date") == sent.get("Date", "") and _day(found, "DueDate") == sent.get("DueDate", "")
+            and (found.get("InvoiceNumber") or "") == (sent.get("InvoiceNumber") or "")
+            and (found.get("Reference") or "") == (sent.get("Reference") or "")
+            and (found.get("CurrencyCode") or "") == (sent.get("CurrencyCode") or "")):
+        return False
+    held, lines = found.get("LineItems") or [], sent.get("LineItems") or []
+    if len(held) != len(lines):
+        return False
+    return all(
+        (h.get("Description") or "") == (s.get("Description") or "")
+        and (h.get("AccountCode") or "") == (s.get("AccountCode") or "")
+        and (h.get("TaxType") or "NONE") == (s.get("TaxType") or "NONE")
+        and _decimal(h.get("LineAmount")) == _decimal(s.get("LineAmount"))
+        for h, s in zip(held, lines, strict=True)
+    )
+
+
+def unanswered(bill: Bill) -> bool:
+    """Its last create got no answer from Xero (couldn't reach it, timed out, a 5xx): Xero may have
+    made the invoice."""
+    last = (XeroBillSync.objects.filter(bill=bill, sync_type=XeroBillSync.SyncType.CREATE_INVOICE)
+            .order_by("-created_at").first())
+    return (last is not None and last.sync_status == XeroBillSync.SyncStatus.FAILED
+            and (last.http_status_code is None or last.http_status_code >= 500))
+
+
+def find_live_bill(bill: Bill, payload: dict, access_token: str, xero_org_id, exclude_id: str = "") -> dict | None:
+    """The live bill (not deleted or voided) Xero holds for ``bill``, made by an earlier try whose
+    answer was lost - by its invoice number, or without one by its supplier, day and total - or None.
+    Raises ``XeroUnreachable`` (busy, or no answer) and ``BillValidationError(NOT_CHECKED)`` (Xero
+    refused the lookup): a bill Xero may hold is never sent again unchecked (2026-12-24)."""
+    from bills.services.contact_service import XeroUnreachable
+
+    sent = payload["Invoices"][0]
+    contact = (sent.get("Contact") or {}).get("ContactID") or ""
+    if bill.reference:
+        params = {"InvoiceNumbers": bill.reference}
+    else:
+        where = 'Type=="ACCPAY"'
+        if bill.invoice_date:
+            d = bill.invoice_date
+            where += f" AND Date==DateTime({d.year},{d.month:02d},{d.day:02d})"
+        params = {"ContactIDs": contact, "where": where}
+    try:
+        resp = send("get", f"{XERO_API_BASE}/Invoices", params=params,
+                    headers=_xero_headers(access_token, xero_org_id), timeout=30)
+    except requests.RequestException as exc:
+        logger.warning("publish: Xero invoice lookup failed: %s", exc)
+        raise XeroUnreachable("I couldn't reach Xero just now. Mind trying again?") from exc
+    if resp.status_code == 429:
+        raise XeroUnreachable(XERO_BUSY)
+    if resp.status_code != 200:
+        logger.warning("publish: Xero invoice lookup answered %s", resp.status_code)
+        raise BillValidationError(NOT_CHECKED)
+    total = _total(sent.get("LineItems") or [])
+    for inv in (resp.json() or {}).get("Invoices") or []:
+        if not isinstance(inv, dict) or inv.get("Type") != "ACCPAY" or inv.get("Status") in _GONE_STATUSES:
+            continue
+        if exclude_id and _same_id(inv.get("InvoiceID"), exclude_id):
+            continue
+        if not _same_id((inv.get("Contact") or {}).get("ContactID"), contact):
+            continue  # another supplier's bill of that number: not this one
+        if bill.reference:
+            if inv.get("InvoiceNumber") == bill.reference:
+                return inv
+        elif _decimal(inv.get("Total")) == total:
+            return inv
+    return None
+
+
+def _find_or_fail(bill, user_id, payload, access_token, xero_org_id, exclude_id: str = "") -> dict | None:
+    """``find_live_bill``; a lookup Xero didn't answer marks the publish failed before it's raised."""
+    try:
+        return find_live_bill(bill, payload, access_token, xero_org_id, exclude_id)
+    except BillValidationError as unsure:
+        _fail(bill, user_id, f"Publish failed: {str(unsure)[:200]}")
+        raise
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────

@@ -55,6 +55,25 @@ token side in [authentication.md](authentication.md).
    (`XERO_CURRENCY`: "Xero doesn't use this entity's currency. Disconnect Xero in Settings,
    change the entity's currency to your Xero organisation's, then connect again."), or one naming
    an account code (below).
+5a. **A republish Xero refuses is read back** (2026-12-24, Petty Cash's rule brought here; the
+   bill page only): on a 400/404 to the update (or to the void before a new DRAFT) Minty reads
+   `GET /Invoices/{id}` (`_after_refusal`, `_read_invoice`):
+   - **paid in Xero** (`AmountPaid`/`AmountCredited`/`Payments`) **and unchanged** in Minty
+     (`_same_invoice`: supplier, dates, numbers, currency, each line's description, account, tax and
+     amount) - published as it is, a sync row recorded from Xero's copy and the audit "… is already
+     in Xero as it is"; **paid and changed** - **409** `{"detail": XERO_PAID, "code": "xero_paid"}`
+     (Minty's sentence, never Xero's "not of valid status for modification");
+   - **deleted or voided** (404, `DELETED`, `VOIDED`) - **409** `code` `xero_deleted`
+     (`XERO_DELETED`); nothing is made again unasked (the old record stays). The bill page's
+     **Republish** sends `{"recreate": true}` (the only other body accepted besides none and `{}`;
+     anything else is 422, `BAD_PUBLISH_BODY`) and the bill is made again **once**: Xero is first
+     asked for a live copy this bill already made (`find_live_bill`: by its invoice number, or
+     without one by its supplier, day and total) and that copy is adopted; Xero not saying is
+     `NOT_CHECKED`, nothing sent. A void refused because the bill is gone already asks the same way;
+   - unpaid, here, changed, "not of valid status" - 422 `XERO_NOT_CHANGEABLE`; Xero not answering the
+     read keeps Xero's own words.
+   A first publish whose last create got no answer (`unanswered`) is looked for the same way before
+   it is sent (`bills/tests/test_xero_republish_paid_deleted.py`).
 6. **Attachments** — every bill attachment goes to the invoice through the **Files API**
    as a full replace (the previous FileIds are deleted first, then re-uploaded and
    associated); a payment's bank slips the same way ([payments.md](payments.md)).
@@ -176,7 +195,13 @@ about 125:
   first in one `GET /Invoices?InvoiceNumbers=...` (40 a call) and, when Xero holds a bill of that
   number for the same supplier not voided or deleted, adopted (a SUCCESS sync row from Xero's
   invoice, history "found in Xero: the last try's answer was lost") instead of sent. If that lookup
-  fails, those bills are not sent ("Xero didn't say whether it has this payment request already");
+  fails, those bills are not sent ("Xero didn't say whether it has this payment request already").
+  A bill without an invoice number is looked for by its supplier, day and total
+  (`svc.find_live_bill`, 2026-12-24) - before, it was sent again blind;
+- **a deleted bill is never made again here** (2026-12-24): a republish of a bill deleted or voided
+  in Xero fails with `XERO_DELETED` ("… Republish it from its page to put it back"), and one paid in
+  Xero and changed with `XERO_PAID` (each `failed` entry carries the `code`); only the bill page's
+  Republish makes a deleted bill again;
 - the new invoices' files and bank slips go after the answer, on a background thread
   (`send_files`, `ratelimit.patient`), bill by bill under its lock (a bill being published again
   meanwhile is left to that publish), without the file list and deletes a new invoice doesn't need

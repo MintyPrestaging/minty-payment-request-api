@@ -9,7 +9,10 @@ Xero allows an organisation 60 calls a minute, and a bill published on its own s
   one refused bill never stops the others, and each bill keeps its own sync row with Xero's answer
   for it;
 - a bill whose last attempt got no answer from Xero is looked for in Xero by its number first
-  (``GET /Invoices?InvoiceNumbers=``) and adopted when Xero made it - never sent twice;
+  (``GET /Invoices?InvoiceNumbers=``) - without a number by its supplier, day and total
+  (``svc.find_live_bill``) - and adopted when Xero made it - never sent twice;
+- a republish of a bill deleted or voided in Xero is refused (``XERO_DELETED``): only the bill
+  page's Republish makes it again (2026-12-24);
 - the new invoices' files go after the answer, on a background thread waiting as long as Xero says
   (``ratelimit.patient``), without the file list or deletes a new invoice doesn't need;
 - a republish (the bill is in Xero already) goes as before, one at a time.
@@ -61,10 +64,10 @@ MOST_BILLS = 200
 NOT_FOUND = "This payment request wasn't found."
 NOT_REACHED = "I couldn't reach Xero just now. Mind trying again?"
 NOT_CONFIRMED = "Xero didn't confirm this payment request. Publish it again to check."
-NOT_CHECKED = "Xero didn't say whether it has this payment request already, so it wasn't sent again. Mind trying again?"
+NOT_CHECKED = svc.NOT_CHECKED
 #: Xero's "nothing made" id on an invoice it refused in a batch.
 _NO_ID = "00000000-0000-0000-0000-000000000000"
-_GONE_STATUSES = {"DELETED", "VOIDED"}
+_GONE_STATUSES = svc._GONE_STATUSES
 
 
 def _failure(bill_id, detail: str, status: int = 422, **extra) -> dict:
@@ -143,6 +146,9 @@ def publish_bills(bill_ids: list[str], entity_id: str, user_id: str, access_toke
             except XeroUnreachable as unreachable:
                 failed.append(_busy(bill.id, str(unreachable)))
                 continue
+            except svc.XeroBillRefused as refused:  # paid or deleted in Xero (never made again here)
+                failed.append(_failure(bill.id, str(refused), 409, code=refused.code))
+                continue
             except BillValidationError as refused:
                 failed.append(_failure(bill.id, str(refused)))
                 continue
@@ -197,13 +203,7 @@ def _headers(access_token: str, org) -> dict:
             "Content-Type": "application/json", "Accept": "application/json"}
 
 
-def _unanswered(bill: Bill) -> bool:
-    """Its last create got no answer from Xero (couldn't reach it, timed out, a 5xx): Xero may have
-    made the invoice."""
-    last = (XeroBillSync.objects.filter(bill=bill, sync_type=XeroBillSync.SyncType.CREATE_INVOICE)
-            .order_by("-created_at").first())
-    return (last is not None and last.sync_status == XeroBillSync.SyncStatus.FAILED
-            and (last.http_status_code is None or last.http_status_code >= 500))
+_unanswered = svc.unanswered
 
 
 def _invoices_in_xero(numbers: list[str], access_token: str, org) -> dict[str, dict]:
@@ -239,20 +239,41 @@ def _create_batch(bills: list[Bill], entity: Entity, user_id: str, access_token:
     failed: list[dict] = []
 
     # a bill Xero may have made already is adopted, not sent again
-    unsure = [b for b in bills if b.reference and _unanswered(b)]
-    if unsure:
+    unsure = [b for b in bills if _unanswered(b)]
+    numbered = [b for b in unsure if b.reference]
+    adopt: dict[str, dict] = {}
+    if numbered:
         try:
-            in_xero = _invoices_in_xero([b.reference for b in unsure], access_token, org)
+            in_xero = _invoices_in_xero([b.reference for b in numbered], access_token, org)
         except XeroUnreachable as unreachable:
-            failed += [_busy(b.id, str(unreachable)) for b in unsure]
-            in_xero, bills = {}, [b for b in bills if b not in unsure]
+            failed += [_busy(b.id, str(unreachable)) for b in numbered]
+            in_xero, bills = {}, [b for b in bills if b not in numbered]
         except BillValidationError as refused:
-            failed += [_failure(b.id, str(refused)) for b in unsure]
-            in_xero, bills = {}, [b for b in bills if b not in unsure]
+            failed += [_failure(b.id, str(refused)) for b in numbered]
+            in_xero, bills = {}, [b for b in bills if b not in numbered]
         for bill in [b for b in bills if b.reference in in_xero]:
             inv = in_xero[bill.reference]
             if (inv.get("Contact") or {}).get("ContactID", "").lower() != str(bill.xero_contact_id).lower():
                 continue  # another supplier's bill of that number: not this one
+            adopt[str(bill.id)] = inv
+    for bill in [b for b in unsure if not b.reference]:
+        # no number to look for: Xero's bills of its supplier that day, by total (2026-12-24)
+        try:
+            inv = svc.find_live_bill(bill, svc._build_xero_invoice_payload(bill, entity, lock_dates),
+                                     access_token, org)
+        except XeroUnreachable as unreachable:
+            failed.append(_busy(bill.id, str(unreachable)))
+            bills = [b for b in bills if b is not bill]
+            continue
+        except BillValidationError as refused:
+            failed.append(_failure(bill.id, str(refused)))
+            bills = [b for b in bills if b is not bill]
+            continue
+        if inv is not None:
+            adopt[str(bill.id)] = inv
+    if adopt:
+        for bill in [b for b in bills if str(b.id) in adopt]:
+            inv = adopt[str(bill.id)]
             payload = svc._build_xero_invoice_payload(bill, entity, lock_dates)
             sync = svc._create_sync_record(bill, user_id, str(uuid.uuid4()))
             _record(sync, 200, inv, payload, {"Invoices": [inv], "adopted": True}, {})

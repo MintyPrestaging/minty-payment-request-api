@@ -144,6 +144,14 @@ def register_exception_handlers(api):
             request, {"detail": str(exc), "code": CONTACT_ARCHIVED_CODE, "contact": exc.contact}, status=409
         )
 
+    from bills.services.xero_publish_service import XeroBillRefused
+
+    @api.exception_handler(XeroBillRefused)
+    def on_xero_bill_refused(request, exc):
+        # 2026-12-24: a republish of a bill paid (``xero_paid``) or deleted (``xero_deleted``) in Xero -
+        # the bill page's dialog reads the code (Republish makes a deleted one again)
+        return api.create_response(request, {"detail": str(exc), "code": exc.code}, status=409)
+
     @api.exception_handler(BillValidationError)
     def on_validation(request, exc):
         logger.warning("Validation error: %s", str(exc))
