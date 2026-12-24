@@ -530,6 +530,49 @@ def xero_contact_status(xero_org_id: str, access_token: str, guid: str) -> dict 
     return contacts[0] if contacts else None
 
 
+#: Contact ids asked for in one ``GET /Contacts?IDs=`` (the URL stays short).
+CONTACTS_PER_CALL = 40
+
+
+def xero_contacts_by_id(xero_org_id: str, access_token: str, guids) -> dict[str, dict]:
+    """Xero's contacts ``guids`` read in one call per ``CONTACTS_PER_CALL`` (Bulk Publish, Step 2 of
+    the bulk-publish fix, 2026-12-24: once per batch instead of once per bill), archived ones
+    included: ``{guid: contact}``. A contact Xero leaves out is not in the answer (its bill is checked
+    on its own, as before). Raises ``XeroUnreachable`` when Xero is busy or can't be reached; any
+    other refusal is logged and answers ``{}`` - every bill is then checked on its own."""
+    wanted = sorted({str(g) for g in guids if g})
+    found: dict[str, dict] = {}
+    for start in range(0, len(wanted), CONTACTS_PER_CALL):
+        chunk = wanted[start:start + CONTACTS_PER_CALL]
+        try:
+            resp = send(
+                "get",
+                f"{_xero_api_base()}/Contacts",
+                params={"IDs": ",".join(chunk), "includeArchived": "true"},
+                headers={"Authorization": f"Bearer {access_token}", "Xero-Tenant-Id": str(xero_org_id),
+                         "Accept": "application/json"},
+                timeout=30,
+            )
+        except requests.RequestException as exc:
+            logger.warning("Xero contacts check failed: %s", exc)
+            raise XeroUnreachable(XERO_NO_ANSWER) from exc
+        if resp.status_code == 429:
+            raise XeroUnreachable(XERO_BUSY)
+        if resp.status_code != 200:
+            logger.warning("Xero contacts check returned %s; each bill's supplier is checked on its own",
+                           resp.status_code)
+            return {}
+        try:
+            contacts = (resp.json() or {}).get("Contacts") or []
+        except ValueError:
+            logger.warning("Xero contacts check answered no JSON; each bill's supplier is checked on its own")
+            return {}
+        for contact in contacts:
+            if isinstance(contact, dict) and contact.get("ContactID"):
+                found[str(contact["ContactID"]).lower()] = contact
+    return found
+
+
 def relink(entity_id: str, contact_id, guid: str, reason: str, user_id=None) -> dict:
     """The supplier pointed at Xero contact ``guid`` - merged into the supplier already holding it,
     if any - through accounts-api, the one implementation. Raises ``BillValidationError``."""
@@ -558,13 +601,15 @@ def relink(entity_id: str, contact_id, guid: str, reason: str, user_id=None) -> 
     return body
 
 
-def restore_bill_contact(entity: Entity, bill, access_token: str | None) -> list[dict]:
+def restore_bill_contact(entity: Entity, bill, access_token: str | None, known: dict | None = None) -> list[dict]:
     """The bill's supplier made usable before the publish: archived in Minty only, it is active again
     (the owner, 2026-12-02); one Xero merged into another follows it through accounts-api's relink, as
     before. Archived in Xero, the publish is refused (the user, 2026-12-11 - Minty never sets it
     ACTIVE there). Returns the restored ``[{id, name}]``. Raises ``ContactArchivedInXero``,
     ``ContactRestoreRefused`` (another active supplier has its name) and ``XeroUnreachable``; nothing
-    changes in Minty before Xero has answered."""
+    changes in Minty before Xero has answered. ``known``: ``xero_contacts_by_id``'s answer for a bulk
+    publish - a supplier it holds as not archived needs no call of its own; one archived or left out
+    is asked for by id, which also names the contact a merge kept."""
     row = XeroContactSync.objects.filter(id=bill.contact_id).first() if bill.contact_id else None
     if row is None or row.merged_into_id:
         return []
@@ -576,7 +621,10 @@ def restore_bill_contact(entity: Entity, bill, access_token: str | None) -> list
         .exclude(id=row.id)
     ):
         raise ContactRestoreRefused(NAME_TAKEN.format(name=row.name))
-    if row.xero_contact_id and access_token:
+    already = (known or {}).get(str(row.xero_contact_id).lower()) if row.xero_contact_id else None
+    if already is not None and _status(already) != "ARCHIVED":
+        pass  # active in Xero: read with the batch
+    elif row.xero_contact_id and access_token:
         found = xero_contact_status(str(entity.xero_org_id), access_token, row.xero_contact_id)
         if found is not None and _status(found) == "ARCHIVED":
             target = found.get("MergedToContactID")

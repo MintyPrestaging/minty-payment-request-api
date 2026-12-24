@@ -106,6 +106,21 @@ def test_an_invoice_xero_keeps_refusing_says_busy_never_rejected(authorised_bill
 
 
 @pytest.mark.django_db
+def test_a_429_says_so_on_the_sync_row_and_the_history(authorised_bill, xero_entity, xero_user_entity, slept):
+    """TESTING on dev-*, 2026-12-24: a 429's empty body left the sync row's error empty and the
+    history read "Publish failed: " with nothing after it."""
+    from bills.models import Audit, XeroBillSync
+
+    with patch(_PUT_PATH, return_value=_limited(40)), patch(_UPLOAD_ATTACHMENTS_PATH), patch(_UPLOAD_BANKSLIPS_PATH):
+        with pytest.raises(XeroUnreachable):
+            svc.publish_bill_to_xero(str(authorised_bill.id), xero_entity.id, FAKE_USER_ID, FAKE_ACCESS_TOKEN)
+    sync = XeroBillSync.objects.get(bill=authorised_bill)
+    assert sync.error_message == svc.XERO_RATE_LIMITED
+    audit = Audit.objects.filter(bill=authorised_bill).order_by("-created_at").first()
+    assert audit.detail == f"Publish failed: {svc.XERO_RATE_LIMITED}"
+
+
+@pytest.mark.django_db
 def test_a_short_limit_on_the_invoice_is_waited_out(authorised_bill, xero_entity, xero_user_entity, slept):
     from bills.tests.test_xero_publish import _xero_200
 
@@ -235,3 +250,33 @@ def test_a_file_a_later_publish_already_sent_is_left_alone(authorised_bill, xero
     post.assert_not_called()
     ba.refresh_from_db()
     assert ba.xero_attachment_id == "f-other"
+
+
+# ---- a new invoice's files (Step 2, 2026-12-24) -------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_new_invoice_s_files_go_without_listing_or_deleting(authorised_bill, xero_entity, xero_user_entity):
+    """A first publish's invoice has no files in Xero yet: the files are sent without asking Xero
+    for its list or deleting anything (2 calls a file instead of 2 + 1 a bill)."""
+    s3 = MagicMock()
+    s3.get_object.return_value = {"Body": MagicMock(read=MagicMock(return_value=b"PDFDATA"))}
+    with (patch(_TOKEN_PATH, return_value=FAKE_ACCESS_TOKEN), patch.object(svc, "_get_s3_client", return_value=s3),
+          patch.object(svc, "_get_xero_files_for_invoice") as listed,
+          patch.object(svc, "_delete_xero_file") as deleted,
+          patch.object(svc, "_upload_and_associate_bill_attachment", return_value="f-new")):
+        svc._upload_bill_attachments_to_xero(authorised_bill, _sync(authorised_bill), xero_entity.id, FAKE_USER_ID,
+                                             FAKE_ORG_ID, fresh=True)
+    listed.assert_not_called()
+    deleted.assert_not_called()
+    assert _the_file(authorised_bill).xero_attachment_id == "f-new"
+
+
+@pytest.mark.django_db
+def test_a_first_publish_sends_its_files_as_a_new_invoice_s(authorised_bill, xero_entity, xero_user_entity):
+    from bills.tests.test_xero_publish import _xero_200
+
+    with (patch(_PUT_PATH, return_value=_xero_200()), patch(_UPLOAD_ATTACHMENTS_PATH) as files,
+          patch(_UPLOAD_BANKSLIPS_PATH)):
+        svc.publish_bill_to_xero(str(authorised_bill.id), xero_entity.id, FAKE_USER_ID, FAKE_ACCESS_TOKEN)
+    assert files.call_args.kwargs == {"fresh": True}

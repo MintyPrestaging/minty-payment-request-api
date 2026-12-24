@@ -239,6 +239,33 @@ class PublishedBillOut(BillOut):
     restored_contacts: list[RestoredContactOut] = []
 
 
+class PublishManyIn(Schema):
+    """Bulk Publish (Step 2, 2026-12-24): the bills to publish, in one request."""
+
+    bill_ids: list[UUID] = PydanticField(min_length=1, max_length=200)
+
+
+class PublishRefusedOut(Schema):
+    """One bill a bulk publish did not publish: the API's sentence and the status a publish of it alone
+    would have answered; ``busy`` - Xero was busy, send it again after ``Retry-After``; ``code`` and
+    ``contact`` - its supplier is archived in Xero (``contact_archived``)."""
+
+    id: str
+    detail: str
+    status: int
+    busy: bool = False
+    code: str | None = None
+    contact: RestoredContactOut | None = None
+
+
+class PublishManyOut(Schema):
+    published: list[str]
+    restored_contacts: list[RestoredContactOut] = []
+    failed: list[PublishRefusedOut] = []
+    #: bills whose files are still going to Xero in the background
+    files_uploading: int = 0
+
+
 class BillListOut(Schema):
     id: IdStr
     entity_id: IdStr

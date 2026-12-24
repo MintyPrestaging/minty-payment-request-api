@@ -119,6 +119,53 @@ from that bill on. It ends in an error naming every file still not in Xero. On t
 (`production-backup`): 41 bills / 41 files to send, and one disconnected company with 27 more.
 Tests: `test_upload_missing_command.py`.
 
+## Bulk publish in batches (2026-12-24, Step 2)
+
+**`POST /api/v1/bills/publish/`** `{"bill_ids": [...]}` (1-200 uuids; the publish's permission;
+`bills/services/xero_bulk_publish.py` `publish_bills`) answers 200 with each bill's outcome:
+`{published, restored_contacts, failed: [{id, detail, status, busy?, code?, contact?}],
+files_uploading}`, and `Retry-After` when Xero was busy for some (`busy: true`, the web sends those
+again). `status` is what a publish of that bill alone would have answered (404 not this company's,
+409 being published / supplier archived in Xero (`code: contact_archived`) / name clash, 422 a
+refusal, 503 busy or unreachable). No Xero sign-in refuses the whole request (422), as a single
+publish does. What it does, for 20 new bills with about one file each about 26 Xero calls instead of
+about 125:
+
+- each bill takes its `xero-publish:<bill>` lock and passes `publish_refusal`, as a single publish;
+- the organisation is read once (currency check, lock dates), and every supplier is checked in one
+  `GET /Contacts?IDs=...&includeArchived=true` (`contact_service.xero_contacts_by_id`, 40 ids a
+  call); a supplier archived there, or left out, is asked for by id as before (it names a merge's
+  kept contact) - `restore_bill_contact(..., known=)`;
+- a republish (the bill is in this organisation's Xero already) goes on its own, as before
+  (`_update_bill_to_xero`, its files sent at once);
+- the new invoices go 50 at a time (`BATCH_SIZE`) in one `PUT /Invoices?summarizeErrors=false` with
+  one `Idempotency-Key`: Xero answers 200 with each invoice made or refused
+  (`StatusAttributeString`/`ValidationErrors`), matched to its bill by invoice number (else by
+  order). Each bill keeps its own sync row and payload row, as a single publish writes them; a
+  refused one reads `Publish failed: <Xero's words>` in its history. A whole batch refused (429 after
+  the waits, another status, no answer) refuses each of its bills with that reason;
+- **never twice:** a bill whose last create got no answer from Xero (no status or 5xx) is looked for
+  first in one `GET /Invoices?InvoiceNumbers=...` (40 a call) and, when Xero holds a bill of that
+  number for the same supplier not voided or deleted, adopted (a SUCCESS sync row from Xero's
+  invoice, history "found in Xero: the last try's answer was lost") instead of sent. If that lookup
+  fails, those bills are not sent ("Xero didn't say whether it has this payment request already");
+- the new invoices' files and bank slips go after the answer, on a background thread
+  (`send_files`, `ratelimit.patient`), bill by bill under its lock (a bill being published again
+  meanwhile is left to that publish), without the file list and deletes a new invoice doesn't need
+  (`_upload_bill_attachments_to_xero(fresh=True)`; a single first publish skips them too). A file
+  still not in Xero shows "Upload again" on the bill.
+
+Xero's docs (its OpenAPI spec, 2026-12-24) confirm `summarizeErrors` and `Idempotency-Key` (128
+characters at most); they are silent on the batch size (Xero's guidance is about 50) and on whether
+an Accounting API attachment's id is the Files API's FileId - so files stay on the Files API (upload
++ associate), which Upload again and the repair command read by FileId. **To confirm on the demo
+company:** a batch with one refused invoice, the answer's order, and a resend with the same key.
+
+A 429's empty body now reads "Xero's rate limit: too many calls for this organisation just now
+(429)." on the sync row and in the history (`XERO_RATE_LIMITED`; TESTING on dev-*, 2026-12-24 saw
+an empty error and "Publish failed: "). Tests: `test_xero_bulk_publish.py`,
+`test_xero_rate_limit.py`.
+
 ## Chart of accounts and contacts
 
 Minty syncs `entity_bill_account_xero` (the account-code picker) and `xero_contact_sync`

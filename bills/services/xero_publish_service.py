@@ -223,6 +223,78 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
         raise BillValidationError("This entity isn't connected to Xero yet.")
     if not access_token:
         raise BillValidationError("The Xero connection needs reconnecting before I can publish.")
+    _bill_ready(bill)
+    # The invoice names the company's currency (2026-11-24): never a bill without one, and never
+    # into an organisation using another - checked before anything is sent.
+    currency = require_entity_currency_code(entity_id)
+    organisation = _read_organisation(access_token, xero_org_id)
+    _refuse_another_currency(organisation, currency, entity_id, xero_org_id)
+
+    prior_sync = _contact_ready(bill, entity, access_token, xero_org_id)
+
+    lock_dates = _lock_dates_of(organisation)
+
+    if prior_sync and prior_sync.response_invoice_id:
+        # Republish — update the existing Xero invoice via POST /Invoices/{InvoiceID}
+        return _update_bill_to_xero(bill, entity, user_id, access_token, prior_sync, lock_dates)
+
+    # First publish — create a new Xero invoice via PUT /Invoices
+    payload = _build_xero_invoice_payload(bill, entity, lock_dates)
+    idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.CREATE_INVOICE, payload)
+    sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=False)
+
+    request_headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Xero-Tenant-Id": xero_org_id,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Idempotency-Key": idempotency_key,
+    }
+
+    try:
+        response = send(
+            "put",
+            f"{XERO_API_BASE}/Invoices",
+            headers=request_headers,
+            json=payload,
+            timeout=30,
+        )
+    except requests.RequestException as exc:
+        _handle_request_exception(sync, bill, user_id, payload, request_headers, exc)
+        # Detail stays in the log: str(exc) on a RequestException carries the
+        # full URL and connection detail, and this reaches a user as a 422.
+        logger.warning("Xero API call failed: %s", exc)
+        raise BillValidationError("I couldn't reach Xero just now. Mind trying again?")
+
+    sync = _update_sync_with_response(sync, response, payload, request_headers)
+
+    if sync.sync_status == XeroBillSync.SyncStatus.SUCCESS:
+        bill.published = Bill.PublishStatus.PUBLISHED
+        bill.save(update_fields=["published", "status", "updated_at"])
+        _snapshot(bill)
+        log_audit(
+            bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
+            f"Published to Xero. Invoice #{sync.response_invoice_number}",
+        )
+        _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id, fresh=True)
+        _upload_existing_bankslips_to_xero(bill, entity_id, xero_org_id, user_id)
+    else:
+        bill.published = Bill.PublishStatus.FAILED
+        bill.save(update_fields=["published", "updated_at"])
+        log_audit(
+            bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
+            f"Publish failed: {sync.error_message[:200]}",
+        )
+        _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
+        _busy_if_rate_limited(sync.http_status_code)
+        raise BillValidationError(_refused(bill, entity, access_token, "Xero rejected the invoice", sync.error_message))
+
+    logger.info("publish_bill_to_xero: completed bill=%s sync=%s", bill_id, sync.id)
+    return {"bill": bill, "sync_id": str(sync.id)}
+
+
+def _bill_ready(bill: Bill) -> None:
+    """The bill's own rules before anything goes to Xero (one publish or many)."""
     # A bill needs its invoice to be published (owner, 2026-10-27). Submit can't require
     # it - the files upload after the bill exists - so this is where the rule holds.
     if not any(not ba.attachment.is_deleted for ba in bill.bill_attachments.all()):
@@ -231,12 +303,11 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
     # is what holds it back (the user, 2026-12-11)
     if is_missing(bill):
         raise BillValidationError(MISSING)
-    # The invoice names the company's currency (2026-11-24): never a bill without one, and never
-    # into an organisation using another - checked before anything is sent.
-    currency = require_entity_currency_code(entity_id)
-    organisation = _read_organisation(access_token, xero_org_id)
-    _refuse_another_currency(organisation, currency, entity_id, xero_org_id)
 
+
+def _contact_ready(bill: Bill, entity: Entity, access_token: str, xero_org_id) -> XeroBillSync | None:
+    """The bill's supplier made a Xero contact of the connected organisation (one publish or many);
+    answers the bill's last successful sync to this organisation, if any (a republish)."""
     # Was this bill previously published, and was that to THIS Xero org?
     #
     # This runs before the contact heal below on purpose: when the entity has
@@ -294,66 +365,7 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
                 f"Contact '{bill.contact}' could not be matched to a Xero contact. "
                 "Please re-select the contact from the dropdown and save before publishing."
             )
-
-    lock_dates = _lock_dates_of(organisation)
-
-    if prior_sync and prior_sync.response_invoice_id:
-        # Republish — update the existing Xero invoice via POST /Invoices/{InvoiceID}
-        return _update_bill_to_xero(bill, entity, user_id, access_token, prior_sync, lock_dates)
-
-    # First publish — create a new Xero invoice via PUT /Invoices
-    payload = _build_xero_invoice_payload(bill, entity, lock_dates)
-    idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.CREATE_INVOICE, payload)
-    sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=False)
-
-    request_headers = {
-        "Authorization": f"Bearer {access_token}",
-        "Xero-Tenant-Id": xero_org_id,
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "Idempotency-Key": idempotency_key,
-    }
-
-    try:
-        response = send(
-            "put",
-            f"{XERO_API_BASE}/Invoices",
-            headers=request_headers,
-            json=payload,
-            timeout=30,
-        )
-    except requests.RequestException as exc:
-        _handle_request_exception(sync, bill, user_id, payload, request_headers, exc)
-        # Detail stays in the log: str(exc) on a RequestException carries the
-        # full URL and connection detail, and this reaches a user as a 422.
-        logger.warning("Xero API call failed: %s", exc)
-        raise BillValidationError("I couldn't reach Xero just now. Mind trying again?")
-
-    sync = _update_sync_with_response(sync, response, payload, request_headers)
-
-    if sync.sync_status == XeroBillSync.SyncStatus.SUCCESS:
-        bill.published = Bill.PublishStatus.PUBLISHED
-        bill.save(update_fields=["published", "status", "updated_at"])
-        _snapshot(bill)
-        log_audit(
-            bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
-            f"Published to Xero. Invoice #{sync.response_invoice_number}",
-        )
-        _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id)
-        _upload_existing_bankslips_to_xero(bill, entity_id, xero_org_id, user_id)
-    else:
-        bill.published = Bill.PublishStatus.FAILED
-        bill.save(update_fields=["published", "updated_at"])
-        log_audit(
-            bill, Audit.Action.PUBLISHED_TO_XERO, user_id,
-            f"Publish failed: {sync.error_message[:200]}",
-        )
-        _job_failed(bill, user_id, XeroRefused(sync.http_status_code))
-        _busy_if_rate_limited(sync.http_status_code)
-        raise BillValidationError(_refused(bill, entity, access_token, "Xero rejected the invoice", sync.error_message))
-
-    logger.info("publish_bill_to_xero: completed bill=%s sync=%s", bill_id, sync.id)
-    return {"bill": bill, "sync_id": str(sync.id)}
+    return prior_sync
 
 
 def _update_bill_to_xero(
@@ -809,7 +821,7 @@ def _update_sync_with_response(sync, response, request_payload, request_headers)
     else:
         sync.sync_status = XeroBillSync.SyncStatus.FAILED
         sync.has_errors = True
-        sync.error_message = _extract_xero_error(response_json, response.text)
+        sync.error_message = _refusal_text(response.status_code, response_json, response.text)
 
     sync.save()
 
@@ -872,6 +884,20 @@ def _extract_xero_error(response_json, raw_text: str) -> str:
     return response_json.get("Message", raw_text[:1000])
 
 
+#: A 429 comes with an empty body (TESTING on dev-*, 2026-12-24: the sync row's error was empty and the
+#: history read "Publish failed: " with nothing after it).
+XERO_RATE_LIMITED = "Xero's rate limit: too many calls for this organisation just now (429)."
+
+
+def _refusal_text(status: int | None, response_json, raw_text: str) -> str:
+    """Xero's words for a refusal, never empty: a 429 says it was the rate limit, any other empty
+    answer names its status."""
+    text = (_extract_xero_error(response_json, raw_text or "") or "").strip()
+    if text:
+        return text
+    return XERO_RATE_LIMITED if status == 429 else f"Xero answered {status} with no message."
+
+
 def _sanitise_headers(headers: dict) -> dict:
     return {k: v for k, v in headers.items() if k.lower() != "authorization"}
 
@@ -880,8 +906,11 @@ def _sanitise_headers(headers: dict) -> dict:
 
 
 @logctx.log_step("xero.upload_attachments")
-def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id):
+def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id, *, fresh=False):
     """Authoritative full-replace sync of bill attachments to the Xero invoice.
+
+    ``fresh``: the invoice was just created, so Xero has no file on it - steps 1 and 2 (the list and
+    the deletes) are skipped (Step 2 of the bulk-publish fix, 2026-12-24).
 
     Uses the Xero Files API (files.xro/1.0) for upload, association, and deletion.
 
@@ -918,27 +947,28 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
     #     files have ever been associated to this invoice).
     #  b) The Xero Files API associations query — authoritative, catches orphaned
     #     files whose BillAttachment rows were hard-deleted between publishes.
-    local_file_ids = {
-        ba.xero_attachment_id
-        for ba in bill_attachments_qs
-        if ba.xero_attachment_id
-    }
+    if not fresh:
+        local_file_ids = {
+            ba.xero_attachment_id
+            for ba in bill_attachments_qs
+            if ba.xero_attachment_id
+        }
 
-    xero_file_ids = {
-        info["FileId"]
-        for info in _get_xero_files_for_invoice(access_token, xero_org_id, invoice_id)
-        if info.get("FileId")
-    }
+        xero_file_ids = {
+            info["FileId"]
+            for info in _get_xero_files_for_invoice(access_token, xero_org_id, invoice_id)
+            if info.get("FileId")
+        }
 
-    all_file_ids_to_delete = local_file_ids | xero_file_ids
-    logger.info(
-        "Xero attachment sync: deleting %d file(s) from Xero for invoice=%s "
-        "(local=%d xero_api=%d)",
-        len(all_file_ids_to_delete), invoice_id,
-        len(local_file_ids), len(xero_file_ids),
-    )
-    for file_id in all_file_ids_to_delete:
-        _delete_xero_file(access_token, xero_org_id, file_id)
+        all_file_ids_to_delete = local_file_ids | xero_file_ids
+        logger.info(
+            "Xero attachment sync: deleting %d file(s) from Xero for invoice=%s "
+            "(local=%d xero_api=%d)",
+            len(all_file_ids_to_delete), invoice_id,
+            len(local_file_ids), len(xero_file_ids),
+        )
+        for file_id in all_file_ids_to_delete:
+            _delete_xero_file(access_token, xero_org_id, file_id)
 
     # Step 3: Reset local tracking fields.
     bill_attachments_qs.update(xero_attachment_id="", xero_filename="")

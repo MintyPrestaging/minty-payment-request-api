@@ -28,6 +28,8 @@ from bills.schemas import (
     MessageOut,
     MissingAttachmentsOut,
     PublishedBillOut,
+    PublishManyIn,
+    PublishManyOut,
     ReturnBillIn,
     SuggestedReferenceOut,
 )
@@ -519,6 +521,28 @@ def return_bill(request, bill_id: str, payload: ReturnBillIn):
         str(request.auth_user.id),
     )
     return _bill_to_out(bill)
+
+
+@bills_router.post(
+    "/publish/",
+    response={200: PublishManyOut, 422: ErrorOut},
+    summary="Publish many bills to Xero at once",
+)
+def publish_many_endpoint(request, body: PublishManyIn, response: HttpResponse):
+    """Bulk Publish (Step 2 of the bulk-publish fix, 2026-12-24): new invoices go to Xero in batches
+    of 50 and their files follow in the background; each bill's outcome is in the answer, never one
+    refusal for all. ``Retry-After`` when Xero was busy for some (``failed[].busy``)."""
+    from bills.services.xero_bulk_publish import publish_bills
+
+    check_not_system_superuser(request, "publish bills")
+    check_publish_xero(request.entity_role)
+    user_id = str(request.auth_user.id)
+    # no usable Xero sign-in refuses the whole request (422), as a single publish does
+    access_token = resolve_xero_access_token_for_entity(request.entity_id, user_id)
+    result = publish_bills([str(b) for b in body.bill_ids], request.entity_id, user_id, access_token)
+    if any(f.get("busy") for f in result["failed"]):
+        response["Retry-After"] = str(RETRY_AFTER_SECONDS)
+    return result
 
 
 @bills_router.post(

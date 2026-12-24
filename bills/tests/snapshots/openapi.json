@@ -2626,6 +2626,113 @@
         "title": "ProfileOut",
         "type": "object"
       },
+      "PublishManyIn": {
+        "description": "Bulk Publish (Step 2, 2026-12-24): the bills to publish, in one request.",
+        "properties": {
+          "bill_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Bill Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bill_ids"
+        ],
+        "title": "PublishManyIn",
+        "type": "object"
+      },
+      "PublishManyOut": {
+        "properties": {
+          "failed": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PublishRefusedOut"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "files_uploading": {
+            "default": 0,
+            "title": "Files Uploading",
+            "type": "integer"
+          },
+          "published": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Published",
+            "type": "array"
+          },
+          "restored_contacts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RestoredContactOut"
+            },
+            "title": "Restored Contacts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "published"
+        ],
+        "title": "PublishManyOut",
+        "type": "object"
+      },
+      "PublishRefusedOut": {
+        "description": "One bill a bulk publish did not publish: the API's sentence and the status a publish of it alone\nwould have answered; ``busy`` - Xero was busy, send it again after ``Retry-After``; ``code`` and\n``contact`` - its supplier is archived in Xero (``contact_archived``).",
+        "properties": {
+          "busy": {
+            "default": false,
+            "title": "Busy",
+            "type": "boolean"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "contact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestoredContactOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "detail",
+          "status"
+        ],
+        "title": "PublishRefusedOut",
+        "type": "object"
+      },
       "PublishedBillOut": {
         "description": "A published bill, with the supplier the publish restored first, if any (the owner, 2026-12-02).",
         "properties": {
@@ -4124,6 +4231,54 @@
           }
         ],
         "summary": "Whether the invoice reader is switched on, and the company's AI reads left",
+        "tags": [
+          "Bills"
+        ]
+      }
+    },
+    "/api/v1/bills/publish/": {
+      "post": {
+        "description": "Bulk Publish (Step 2 of the bulk-publish fix, 2026-12-24): new invoices go to Xero in batches\nof 50 and their files follow in the background; each bill's outcome is in the answer, never one\nrefusal for all. ``Retry-After`` when Xero was busy for some (``failed[].busy``).",
+        "operationId": "bills_api_publish_many_endpoint",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishManyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishManyOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Publish many bills to Xero at once",
         "tags": [
           "Bills"
         ]
