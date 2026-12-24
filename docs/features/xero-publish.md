@@ -201,7 +201,11 @@ in Xero and caches it.
   - A supplier with no Xero link (made offline) is put in Xero first (`xero_contact_for(..., publishing=)`):
     Xero's active contact of the name, else a new one - but when the live search (`_search_xero`, no extra
     call) finds only an ARCHIVED contact of that name, the same `contact_archived` refusal, never a second
-    contact (Xero would refuse the name).
+    contact (Xero would refuse the name). **When Xero answers with a contact the company already holds
+    as another row** (Xero gives its existing contact for a name it has, 2026-12-24 - Lazy Sunday's 500
+    `uq_xcs_entity_contact`), the bill moves to that row (`contact_id`, its name) and publishes with its
+    ContactID; the supplier made in Minty is left as it is, never given the same Xero id twice
+    (`test_xero_publish_contact_fallback.py`).
   - Refused too, nothing sent and nothing changed in Minty: another active supplier has the Minty-archived
     one's name -> 409 "<Name> is archived and another contact has its name. Merge them in Settings, then
     publish."; Xero doesn't answer -> 503.

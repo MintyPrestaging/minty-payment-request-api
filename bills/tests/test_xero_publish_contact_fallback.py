@@ -609,6 +609,42 @@ class TestASupplierMadeOfflineGoesToXeroFirst:
         bill.refresh_from_db()
         assert bill.contact_name == "7-Eleven"
 
+    def test_xeros_contact_already_synced_under_another_row_takes_the_bill(
+        self, fall_entity, fall_user, fall_user_entity
+    ):
+        """Lazy Sunday, 2026-12-24 (500 `uq_xcs_entity_contact`): the supplier made in Minty has a name
+        Xero already has, and the sync already stored Xero's contact as its own row. The bill moves to
+        that row and publishes with its ContactID; the Minty-made row is left as it is (no Xero id
+        written twice)."""
+        synced = XeroContactSync.objects.create(
+            entity_id=fall_entity.id, name="Tung Ngar Air-Condition", xero_contact_id="x-tung",
+            xero_org_id=FAKE_ORG_ID,
+        )
+        row = XeroContactSync.objects.create(entity_id=fall_entity.id, name="Tung Ngar Air-Condition",
+                                             source="user")
+        bill = self._bill(fall_entity, fall_user, row)
+        found = MagicMock(status_code=200)
+        found.json.return_value = {
+            "Contacts": [{"ContactID": "x-tung", "Name": "Tung Ngar Air-Condition", "ContactStatus": "ACTIVE"}]
+        }
+        # the search leaves out contacts the company holds, so the publish asks Xero to make one, and
+        # Xero answers with its existing contact of that name
+        with (
+            patch("bills.services.contact_service.requests.get", return_value=found),
+            patch("bills.services.contact_service.requests.post", return_value=found),
+            patch(_PUT_PATH, return_value=_xero_200()) as mock_put,
+            patch(_UPLOAD_ATTACHMENTS_PATH),
+            patch(_UPLOAD_BANKSLIPS_PATH),
+        ):
+            publish_bill_to_xero(str(bill.id), fall_entity.id, FAKE_USER_ID, FAKE_ACCESS_TOKEN)
+
+        assert mock_put.call_args[1]["json"]["Invoices"][0]["Contact"]["ContactID"] == "x-tung"
+        bill.refresh_from_db()
+        assert str(bill.contact_id) == str(synced.id)
+        assert bill.contact_name == "Tung Ngar Air-Condition"
+        row.refresh_from_db()
+        assert row.xero_contact_id in (None, "")
+
     def test_xero_refusing_it_names_the_supplier_and_publishes_nothing(
         self, fall_entity, fall_user, fall_user_entity
     ):

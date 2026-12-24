@@ -338,11 +338,34 @@ def _contact_ready(bill: Bill, entity: Entity, access_token: str, xero_org_id) -
             raise BillValidationError(
                 f"{linked.name} isn't in Xero yet, and Xero didn't take it: {refused}"
             ) from None
-        XeroContactSync.objects.filter(id=linked.id).update(xero_contact_id=contact_id, xero_org_id=str(xero_org_id))
-        take_xero_name(entity.id, linked, xero_name)  # Xero's name at the link (the user, 2026-11-27)
-        bill.contact_name = linked.name[:100]
-        bill._xero_contact_id_cache = None
-        logger.info("publish: supplier %s put in Xero as %s for bill %s", linked.id, contact_id, bill.id)
+        holder = (
+            XeroContactSync.objects.filter(entity_id=entity.id, xero_contact_id=contact_id)
+            .exclude(id=linked.id)
+            .first()
+        )
+        if holder is not None:
+            # Xero answered with a contact the company already holds as another row (Xero gives its
+            # existing contact for a name it has): that row is the supplier - the bill moves to it,
+            # never the same Xero id written twice (500 `uq_xcs_entity_contact`, Lazy Sunday
+            # 2026-12-24). The Minty-made row is left as it is.
+            if holder.xero_org_id != str(xero_org_id):
+                XeroContactSync.objects.filter(id=holder.id).update(xero_org_id=str(xero_org_id))
+            bill.contact_id = holder.id
+            bill.contact_name = holder.name[:100]
+            bill._xero_contact_id_cache = None
+            bill.save(update_fields=["contact_id", "contact_name", "updated_at"])
+            logger.info(
+                "publish: supplier %s is %s in Xero, already held as %s; bill %s moved to it",
+                linked.id, contact_id, holder.id, bill.id,
+            )
+        else:
+            XeroContactSync.objects.filter(id=linked.id).update(
+                xero_contact_id=contact_id, xero_org_id=str(xero_org_id)
+            )
+            take_xero_name(entity.id, linked, xero_name)  # Xero's name at the link (the user, 2026-11-27)
+            bill.contact_name = linked.name[:100]
+            bill._xero_contact_id_cache = None
+            logger.info("publish: supplier %s put in Xero as %s for bill %s", linked.id, contact_id, bill.id)
 
     # Heal missing xero_contact_id before building any payload
     if not bill.xero_contact_id:
