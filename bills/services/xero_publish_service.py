@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import requests
@@ -1032,9 +1033,13 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
         )
 
         try:
-            file_id = _upload_and_associate_bill_attachment(
-                access_token, xero_org_id, invoice_id, xero_filename, file_bytes, content_type,
-            )
+            # a new invoice: one call (2026-12-24); refused, the Files API's two calls as before
+            file_id = (_attach_to_new_invoice(access_token, xero_org_id, invoice_id, xero_filename, file_bytes,
+                                              content_type) if fresh else None)
+            if not file_id:
+                file_id = _upload_and_associate_bill_attachment(
+                    access_token, xero_org_id, invoice_id, xero_filename, file_bytes, content_type,
+                )
         except XeroBusy as refused:
             busy.append({"bill_attachment_id": str(ba.id), "filename": xero_filename, "data": file_bytes,
                          "content_type": content_type, "file_id": refused.file_id})
@@ -1309,6 +1314,51 @@ def _get_xero_files_for_invoice(
     except requests.RequestException as exc:
         logger.error("Xero files list request failed invoice=%s: %s", invoice_id, exc)
         return []
+
+
+def _attach_to_new_invoice(
+    access_token: str,
+    xero_org_id: str,
+    invoice_id: str,
+    filename: str,
+    file_bytes: bytes,
+    content_type: str,
+) -> str | None:
+    """One call for a file on a new invoice: ``PUT /Invoices/{id}/Attachments/{FileName}`` with the raw
+    bytes (TESTING's check on the demo company, 2026-12-24: its AttachmentID is the Files API FileId,
+    3 and 5 MB PDFs accepted). The same name again would replace the file, so only the publish's
+    unique slot names are sent. Returns the id, or None (logged) for the Files API's two calls instead;
+    raises ``XeroBusy`` on Xero's rate limit."""
+    if not access_token:
+        return None
+    url = f"{XERO_API_BASE}/Invoices/{invoice_id}/Attachments/{quote(filename)}"
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Xero-Tenant-Id": xero_org_id,
+        "Accept": "application/json",
+        "Content-Type": content_type,
+    }
+    try:
+        resp = send("put", url, headers=headers, data=file_bytes, timeout=60)
+    except requests.RequestException as exc:
+        logger.warning("Xero attachment: one call failed filename=%s: %s", filename, exc)
+        return None
+    if resp.status_code == 429:
+        raise XeroBusy
+    if resp.status_code not in (200, 201):
+        logger.warning("Xero attachment: one call refused filename=%s status=%s body=%s; the Files API next",
+                       filename, resp.status_code, (resp.text or "")[:300])
+        return None
+    try:
+        attachments = (resp.json() or {}).get("Attachments") or []
+    except ValueError:
+        attachments = []
+    attachment_id = next((a.get("AttachmentID") for a in attachments if isinstance(a, dict)), None)
+    if not attachment_id:
+        logger.warning("Xero attachment: one call answered no AttachmentID filename=%s", filename)
+        return None
+    logger.info("Xero attachment: %s on invoice %s in one call (%s)", filename, invoice_id, attachment_id)
+    return attachment_id
 
 
 def _upload_and_associate_bill_attachment(

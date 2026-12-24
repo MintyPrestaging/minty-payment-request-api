@@ -1120,6 +1120,99 @@ class TestUploadBillAttachmentsToXero:
         s3.get_object.return_value = {"Body": MagicMock(read=MagicMock(return_value=file_bytes))}
         return s3
 
+    # ---- one call per file for a new invoice (2026-12-24, TESTING's demo check) -----------------
+    _SEND_PATH = "bills.services.xero_publish_service.send"
+
+    def test_a_new_invoices_files_go_in_one_call_each(self, authorised_bill, xero_entity, xero_user):
+        """``PUT /Invoices/{id}/Attachments/{name}``: its AttachmentID is the Files API FileId, kept
+        as before; nothing is listed, deleted or uploaded through the Files API."""
+        from bills.services.xero_publish_service import _upload_bill_attachments_to_xero
+
+        first = self._make_attachment(authorised_bill, xero_user)
+        second = self._make_attachment(authorised_bill, xero_user)
+        sync = self._make_sync(authorised_bill, invoice_number="INV-001")
+        calls = []
+
+        def fake_send(verb, url, **kwargs):
+            calls.append((verb, url, kwargs))
+            name = url.rsplit("/", 1)[-1]
+            return MagicMock(status_code=200, json=MagicMock(return_value={
+                "Attachments": [{"AttachmentID": f"att-{name}", "FileName": name}]}))
+
+        with (
+            patch(self._TOKEN_PATH, return_value=FAKE_ACCESS_TOKEN),
+            patch(self._S3_PATH, return_value=self._s3_mock()),
+            patch(self._SEND_PATH, side_effect=fake_send),
+            patch(self._GET_FILES_PATH) as listed,
+            patch(self._UPLOAD_ASSOC_PATH) as two_calls,
+            patch(self._DEL_FILE_PATH) as deleted,
+        ):
+            _upload_bill_attachments_to_xero(authorised_bill, sync, xero_entity.id, FAKE_USER_ID, FAKE_ORG_ID,
+                                             fresh=True)
+
+        listed.assert_not_called(), two_calls.assert_not_called(), deleted.assert_not_called()
+        invoice = sync.response_invoice_id
+        assert [(v, u) for v, u, _ in calls] == [
+            ("put", f"https://api.xero.com/api.xro/2.0/Invoices/{invoice}/Attachments/INV-001_PAYMENTREQUEST.pdf"),
+            ("put", f"https://api.xero.com/api.xro/2.0/Invoices/{invoice}/Attachments/INV-001_PAYMENTREQUEST_1.pdf"),
+        ]
+        assert calls[0][2]["data"] == b"PDFDATA"
+        assert calls[0][2]["headers"]["Content-Type"] == "application/pdf"
+        first.refresh_from_db(), second.refresh_from_db()
+        assert (first.xero_attachment_id, first.xero_filename) == ("att-INV-001_PAYMENTREQUEST.pdf",
+                                                                   "INV-001_PAYMENTREQUEST.pdf")
+        assert second.xero_attachment_id == "att-INV-001_PAYMENTREQUEST_1.pdf"
+
+    def test_a_file_the_one_call_refuses_goes_the_files_api_way(self, authorised_bill, xero_entity, xero_user):
+        from bills.services.xero_publish_service import _upload_bill_attachments_to_xero
+
+        ba = self._make_attachment(authorised_bill, xero_user)
+        sync = self._make_sync(authorised_bill, invoice_number="INV-001")
+        with (
+            patch(self._TOKEN_PATH, return_value=FAKE_ACCESS_TOKEN),
+            patch(self._S3_PATH, return_value=self._s3_mock()),
+            patch(self._SEND_PATH, return_value=MagicMock(status_code=413, text="too big")),
+            patch(self._UPLOAD_ASSOC_PATH, return_value="files-api-001") as two_calls,
+        ):
+            _upload_bill_attachments_to_xero(authorised_bill, sync, xero_entity.id, FAKE_USER_ID, FAKE_ORG_ID,
+                                             fresh=True)
+        assert two_calls.call_count == 1
+        ba.refresh_from_db()
+        assert ba.xero_attachment_id == "files-api-001"
+
+    def test_xero_busy_for_the_one_call_sends_the_file_again_later(self, authorised_bill, xero_entity, xero_user):
+        from bills.services.xero_publish_service import _upload_bill_attachments_to_xero
+
+        self._make_attachment(authorised_bill, xero_user)
+        sync = self._make_sync(authorised_bill, invoice_number="INV-001")
+        with (
+            patch(self._TOKEN_PATH, return_value=FAKE_ACCESS_TOKEN),
+            patch(self._S3_PATH, return_value=self._s3_mock()),
+            patch(self._SEND_PATH, return_value=MagicMock(status_code=429, text="slow down")),
+            patch(self._UPLOAD_ASSOC_PATH) as two_calls,
+            patch("bills.services.xero_publish_service._resend_attachments_later") as later,
+        ):
+            _upload_bill_attachments_to_xero(authorised_bill, sync, xero_entity.id, FAKE_USER_ID, FAKE_ORG_ID,
+                                             fresh=True)
+        two_calls.assert_not_called()
+        assert later.call_count == 1 and later.call_args.args[-1][0]["filename"] == "INV-001_PAYMENTREQUEST.pdf"
+
+    def test_a_republish_keeps_the_files_api_way(self, authorised_bill, xero_entity, xero_user):
+        from bills.services.xero_publish_service import _upload_bill_attachments_to_xero
+
+        self._make_attachment(authorised_bill, xero_user)
+        sync = self._make_sync(authorised_bill, invoice_number="INV-001")
+        with (
+            patch(self._TOKEN_PATH, return_value=FAKE_ACCESS_TOKEN),
+            patch(self._S3_PATH, return_value=self._s3_mock()),
+            patch(self._GET_FILES_PATH, return_value=[]),
+            patch(self._SEND_PATH) as one_call,
+            patch(self._UPLOAD_ASSOC_PATH, return_value="files-api-002") as two_calls,
+        ):
+            _upload_bill_attachments_to_xero(authorised_bill, sync, xero_entity.id, FAKE_USER_ID, FAKE_ORG_ID)
+        one_call.assert_not_called()
+        assert two_calls.call_count == 1
+
     def test_tc_att_001_single_attachment_uploaded_at_slot_zero(
         self, authorised_bill, xero_entity, xero_user,
     ):
