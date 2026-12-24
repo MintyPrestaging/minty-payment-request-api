@@ -79,6 +79,10 @@ def _busy_if_rate_limited(status: int | None) -> None:
 #: Two people publishing the same bill at once (2026-12-24): the second is refused, never sent.
 PUBLISHING_ALREADY = "This payment request is being published already. Give it a moment, then refresh."
 
+#: A draft was never submitted, so it is never an invoice in Xero (the user, 2026-12-24): both
+#: publish endpoints answer 409 before anything is sent.
+DRAFT_NOT_SUBMITTED = "Submit this payment request before publishing it to Xero."
+
 
 class PublishInProgress(BillValidationError):
     """Another request is publishing this bill (or sending its files) now - the endpoint answers 409."""

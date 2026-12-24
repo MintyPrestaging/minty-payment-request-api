@@ -94,6 +94,9 @@ def publish_bills(bill_ids: list[str], entity_id: str, user_id: str, access_toke
             if bill is None:
                 failed.append(_failure(bill_id, NOT_FOUND, 404))
                 continue
+            if bill.status == Bill.Status.DRAFT:  # never submitted: never an invoice (the user, 2026-12-24)
+                failed.append(_failure(bill_id, svc.DRAFT_NOT_SUBMITTED, 409))
+                continue
             try:
                 held.enter_context(svc.publishing(bill_id))
             except svc.PublishInProgress as busy:

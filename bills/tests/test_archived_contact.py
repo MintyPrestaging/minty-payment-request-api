@@ -51,12 +51,12 @@ ARCHIVED_IN_XERO = ("Acme Ltd is archived in Xero, so this wasn't published. Res
 @pytest.mark.django_db
 @pytest.mark.parametrize("in_minty", ["active", "archived"])
 def test_a_supplier_archived_in_xero_stops_the_publish_and_xero_is_not_written(
-    api_client, auth_headers, test_user_entity, draft_bill, live, in_minty
+    api_client, auth_headers, test_user_entity, submitted_bill, live, in_minty
 ):
     acme = _supplier(live, record_status=in_minty)
     copy = XeroContact.objects.create(entity_id=live.id, xero_org_id=ORG, xero_guid="cid-acme", name="Acme Ltd",
                                       status="ARCHIVED")
-    Bill.objects.filter(id=draft_bill.id).update(contact_id=acme.id)
+    Bill.objects.filter(id=submitted_bill.id).update(contact_id=acme.id)
     archived = _xero_says({"ContactID": "cid-acme", "ContactStatus": "ARCHIVED"})
     with (
         patch("bills.api.resolve_xero_access_token_for_entity", return_value="tok"),
@@ -64,7 +64,7 @@ def test_a_supplier_archived_in_xero_stops_the_publish_and_xero_is_not_written(
         patch("bills.services.contact_service.requests.post", side_effect=AssertionError("Xero written")),
         patch("bills.api.publish_bill_to_xero", side_effect=AssertionError("sent")),
     ):
-        resp = _publish(api_client, auth_headers, draft_bill)
+        resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert resp.status_code == 409, resp.content
     assert resp.json() == {"detail": ARCHIVED_IN_XERO, "code": "contact_archived",
@@ -73,15 +73,15 @@ def test_a_supplier_archived_in_xero_stops_the_publish_and_xero_is_not_written(
     assert copy.status == "ARCHIVED"
     acme.refresh_from_db()
     assert acme.record_status == in_minty, "nothing changes in Minty"
-    draft_bill.refresh_from_db()
-    assert draft_bill.published != Bill.PublishStatus.PUBLISHED
+    submitted_bill.refresh_from_db()
+    assert submitted_bill.published != Bill.PublishStatus.PUBLISHED
 
 
 @pytest.mark.django_db
-def test_a_supplier_xero_merged_follows_it_with_no_restore(api_client, auth_headers, test_user_entity, draft_bill,
+def test_a_supplier_xero_merged_follows_it_with_no_restore(api_client, auth_headers, test_user_entity, submitted_bill,
                                                            live):
     acme = _supplier(live)
-    Bill.objects.filter(id=draft_bill.id).update(contact_id=acme.id)
+    Bill.objects.filter(id=submitted_bill.id).update(contact_id=acme.id)
     merged = _xero_says({"ContactID": "cid-acme", "ContactStatus": "ARCHIVED", "MergedToContactID": "cid-kept"})
     relinked = []
     with (
@@ -89,9 +89,9 @@ def test_a_supplier_xero_merged_follows_it_with_no_restore(api_client, auth_head
         patch("bills.services.contact_service.requests.get", return_value=merged),
         patch("bills.services.contact_service.requests.post", side_effect=AssertionError("restored")),
         patch("bills.services.contact_service.relink", side_effect=lambda *a, **k: relinked.append(a) or {}),
-        _sent(draft_bill) as sent,
+        _sent(submitted_bill) as sent,
     ):
-        resp = _publish(api_client, auth_headers, draft_bill)
+        resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert resp.status_code == 200, resp.content
     assert relinked == [(str(live.id), acme.id, "cid-kept", "merged_in_xero")]
@@ -101,18 +101,18 @@ def test_a_supplier_xero_merged_follows_it_with_no_restore(api_client, auth_head
 
 @pytest.mark.django_db
 def test_a_supplier_archived_in_minty_is_active_again_and_the_publish_goes_on(
-    api_client, auth_headers, test_user_entity, draft_bill, live
+    api_client, auth_headers, test_user_entity, submitted_bill, live
 ):
     acme = _supplier(live, record_status="archived")
-    Bill.objects.filter(id=draft_bill.id).update(contact_id=acme.id)
+    Bill.objects.filter(id=submitted_bill.id).update(contact_id=acme.id)
     active = _xero_says({"ContactID": "cid-acme", "ContactStatus": "ACTIVE"})
     with (
         patch("bills.api.resolve_xero_access_token_for_entity", return_value="tok"),
         patch("bills.services.contact_service.requests.get", return_value=active),
         patch("bills.services.contact_service.requests.post", side_effect=AssertionError("Xero has it active")),
-        _sent(draft_bill) as sent,
+        _sent(submitted_bill) as sent,
     ):
-        resp = _publish(api_client, auth_headers, draft_bill)
+        resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert resp.status_code == 200, resp.content
     assert resp.json()["restored_contacts"] == [{"id": str(acme.id), "name": "Acme Ltd"}]
@@ -123,17 +123,17 @@ def test_a_supplier_archived_in_minty_is_active_again_and_the_publish_goes_on(
 
 @pytest.mark.django_db
 def test_an_archived_supplier_whose_name_another_has_stops_the_publish(
-    api_client, auth_headers, test_user_entity, draft_bill, live
+    api_client, auth_headers, test_user_entity, submitted_bill, live
 ):
     acme = _supplier(live, record_status="archived")
     _supplier(live, name="ACME ltd.", guid="cid-other")
-    Bill.objects.filter(id=draft_bill.id).update(contact_id=acme.id)
+    Bill.objects.filter(id=submitted_bill.id).update(contact_id=acme.id)
     with (
         patch("bills.api.resolve_xero_access_token_for_entity", return_value="tok"),
         patch("bills.services.contact_service.requests.get", side_effect=AssertionError("asked Xero")),
         patch("bills.api.publish_bill_to_xero", side_effect=AssertionError("sent")),
     ):
-        resp = _publish(api_client, auth_headers, draft_bill)
+        resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert resp.status_code == 409, resp.content
     assert resp.json() == {"detail": "Acme Ltd is archived and another contact has its name. "
@@ -143,15 +143,15 @@ def test_an_archived_supplier_whose_name_another_has_stops_the_publish(
 
 
 @pytest.mark.django_db
-def test_xero_not_answering_the_check_is_503(api_client, auth_headers, test_user_entity, draft_bill, live):
+def test_xero_not_answering_the_check_is_503(api_client, auth_headers, test_user_entity, submitted_bill, live):
     acme = _supplier(live)
-    Bill.objects.filter(id=draft_bill.id).update(contact_id=acme.id)
+    Bill.objects.filter(id=submitted_bill.id).update(contact_id=acme.id)
     with (
         patch("bills.api.resolve_xero_access_token_for_entity", return_value="tok"),
         patch("bills.services.contact_service.requests.get", side_effect=requests.ConnectionError("down")),
         patch("bills.api.publish_bill_to_xero", side_effect=AssertionError("sent")),
     ):
-        resp = _publish(api_client, auth_headers, draft_bill)
+        resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert resp.status_code == 503, resp.content
     assert resp.json()["detail"] == "Xero didn't answer just now. Mind trying again in a moment?"

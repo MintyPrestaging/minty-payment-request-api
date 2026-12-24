@@ -189,7 +189,7 @@ def test_a_second_publish_of_the_same_bill_is_refused_and_nothing_sent(
 
 @pytest.mark.django_db
 def test_a_busy_publish_answers_503_with_retry_after(
-    api_client, auth_headers, test_user_entity, draft_bill, live
+    api_client, auth_headers, test_user_entity, submitted_bill, live
 ):
     from bills.services.contact_service import XeroUnreachable
 
@@ -199,7 +199,7 @@ def test_a_busy_publish_answers_503_with_retry_after(
         patch("bills.services.contact_service.restore_bill_contact", return_value=[]),
         patch("bills.api.publish_bill_to_xero", side_effect=XeroUnreachable(xero_http.XERO_BUSY)),
     ):
-        resp = api_client.post(f"/api/v1/bills/{draft_bill.id}/publish/", **auth_headers)
+        resp = api_client.post(f"/api/v1/bills/{submitted_bill.id}/publish/", **auth_headers)
     assert resp.status_code == 503, resp.content
     assert resp["Retry-After"] == str(xero_http.RETRY_AFTER_SECONDS)
     assert resp.json()["detail"] == xero_http.XERO_BUSY

@@ -138,9 +138,9 @@ def test_a_bill_takes_a_minty_supplier_by_its_row_id(draft_bill, minty):
 
 
 @pytest.mark.django_db
-def test_publishing_is_refused_before_xero_is_asked(api_client, auth_headers, test_user_entity, draft_bill, minty):
+def test_publishing_is_refused_before_xero_is_asked(api_client, auth_headers, test_user_entity, submitted_bill, minty):
     with patch("bills.api.resolve_xero_access_token_for_entity", side_effect=AssertionError("asked Xero")):
-        resp = api_client.post(f"/api/v1/bills/{draft_bill.id}/publish/", **auth_headers)
+        resp = api_client.post(f"/api/v1/bills/{submitted_bill.id}/publish/", **auth_headers)
     assert resp.status_code == 422
     assert resp.json() == {"detail": books.NOT_IN_XERO}
 
@@ -169,10 +169,10 @@ def test_the_status_says_the_company_keeps_its_books_in_minty(api_client, auth_h
 
 @pytest.mark.django_db
 def test_publishing_waits_while_the_accounts_are_being_matched(api_client, auth_headers, test_user_entity,
-                                                               draft_bill, minty):
+                                                               submitted_bill, minty):
     Entity.objects.filter(id=minty.id).update(xero_org_id="org-1", status="disconnected")
     with patch("bills.api.resolve_xero_access_token_for_entity", side_effect=AssertionError("asked Xero")):
-        resp = api_client.post(f"/api/v1/bills/{draft_bill.id}/publish/", **auth_headers)
+        resp = api_client.post(f"/api/v1/bills/{submitted_bill.id}/publish/", **auth_headers)
     assert (resp.status_code, resp.json()) == (422, {"detail": books.STILL_MATCHING})
 
 
@@ -210,15 +210,15 @@ def _publish(api_client, auth_headers, bill):
 
 @pytest.mark.django_db
 def test_a_line_on_an_account_of_another_organisation_is_refused_by_name(api_client, auth_headers, test_user_entity,
-                                                                          draft_bill, test_entity):
+                                                                          submitted_bill, test_entity):
     _connected(test_entity)
     _copy(test_entity, "g-405")
     _account(test_entity, "469", "Rent", xero_id="old-469")
     _account(test_entity, "405", "Cleaning", xero_id="g-405")
-    BillLine.objects.create(bill=draft_bill, description="May rent", account_code="469", line_amount=60)
-    BillLine.objects.create(bill=draft_bill, description="Cleaning", account_code="405", line_amount=40)
+    BillLine.objects.create(bill=submitted_bill, description="May rent", account_code="469", line_amount=60)
+    BillLine.objects.create(bill=submitted_bill, description="Cleaning", account_code="405", line_amount=40)
 
-    resp = _publish(api_client, auth_headers, draft_bill)
+    resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert (resp.status_code, resp.json()) == (422, {"detail": "Rent (469) isn't matched to your Xero organisation. "
                                                                "Match it in Settings, under Integration, then "
@@ -227,16 +227,16 @@ def test_a_line_on_an_account_of_another_organisation_is_refused_by_name(api_cli
 
 @pytest.mark.django_db
 def test_a_line_on_an_account_archived_in_xero_is_refused_by_name(api_client, auth_headers, test_user_entity,
-                                                                  draft_bill, test_entity):
+                                                                  submitted_bill, test_entity):
     from minty_db.models import XeroAccount
 
     _connected(test_entity)
     _copy(test_entity, "g-469")
     XeroAccount.objects.filter(entity_id=test_entity.id, xero_guid="g-469").update(status="ARCHIVED")
     _account(test_entity, "469", "Rent", xero_id="g-469")
-    BillLine.objects.create(bill=draft_bill, description="May rent", account_code="469", line_amount=100)
+    BillLine.objects.create(bill=submitted_bill, description="May rent", account_code="469", line_amount=100)
 
-    resp = _publish(api_client, auth_headers, draft_bill)
+    resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert (resp.status_code, resp.json()) == (422, {"detail": "469 - Rent account code does not exist.\n"
                                                                "Please update account code to publish."})
@@ -319,11 +319,11 @@ def test_a_supplier_of_an_older_organisation_is_not_refused(test_entity, draft_b
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("reason", ["first", "new_accounts", "new_org"])
-def test_an_open_matching_holds_every_publish(api_client, auth_headers, test_user_entity, draft_bill, test_entity,
+def test_an_open_matching_holds_every_publish(api_client, auth_headers, test_user_entity, submitted_bill, test_entity,
                                               reason):
     _connected(test_entity)
     Entity.objects.filter(id=test_entity.id).update(xero_matching=reason)
-    resp = _publish(api_client, auth_headers, draft_bill)
+    resp = _publish(api_client, auth_headers, submitted_bill)
     assert (resp.status_code, resp.json()) == (422, {"detail": books.STILL_MATCHING})
 
 

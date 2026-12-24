@@ -198,6 +198,14 @@ def draft_bill(db, test_user, test_entity):
     )
 
 
+@pytest.fixture
+def submitted_bill(draft_bill):
+    """``draft_bill`` submitted: the bill a publish takes (a draft is refused, the user 2026-12-24)."""
+    Bill.objects.filter(id=draft_bill.id).update(status=Bill.Status.SUBMITTED)
+    draft_bill.refresh_from_db()
+    return draft_bill
+
+
 def attach_invoice(bill, name="invoice.pdf"):
     """Give ``bill`` one invoice attachment - a bill can't be published without one."""
     attachment = Attachment.objects.create(

@@ -46,7 +46,8 @@ Published), `published`, `failed`.
   again, then try once more.") until enough files upload again. `POST /api/bills/
   attachments-missing/` lists the company's such bills (`{id, reference}`) for the web's
   pop-up, settling each first (a POST because of that). Publish still refuses a bill with no
-  attachment (owner, 2026-10-27); a submitted bill from before the rule with no file can be
+  attachment (owner, 2026-10-27), and a draft (409, never submitted - the user, 2026-12-24;
+  `xero-publish.md`); a submitted bill from before the rule with no file can be
   edited and given one.
 - **Find by Payment No.** — `GET /api/bills/by-reference/{reference}` (2026-10-05): the company's bill
   with that reference, trimmed and case-insensitive; a reference is unique only among bills that

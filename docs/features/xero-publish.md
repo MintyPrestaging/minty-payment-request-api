@@ -9,6 +9,12 @@ token side in [authentication.md](authentication.md).
 
 ## The flow (`publish_bill_to_xero`)
 
+0. **Not a draft** (the user, 2026-12-24) — a bill whose `status` is `draft` was never submitted,
+   so it is never an invoice in Xero: `POST /api/v1/bills/{id}/publish/` answers **409** "Submit
+   this payment request before publishing it to Xero." (`DRAFT_NOT_SUBMITTED`) before the token, the
+   books' checks or any Xero call, and the bulk publish lists it under `failed` with the same 409.
+   Found on prestaging: `MBIXER-121845241226`, saved as a draft, went to Xero through the bulk
+   publish (`test_publish_refuses_draft.py`).
 1. **Token** — the connector's stored access token if unexpired, else Minty's internal
    token service; without one the endpoint returns *reconnect required*. A bill with no
    undeleted attachment is refused here too, before any Xero call: "Add the invoice
@@ -126,7 +132,7 @@ Tests: `test_upload_missing_command.py`.
 `{published, restored_contacts, failed: [{id, detail, status, busy?, code?, contact?}],
 files_uploading}`, and `Retry-After` when Xero was busy for some (`busy: true`, the web sends those
 again). `status` is what a publish of that bill alone would have answered (404 not this company's,
-409 being published / supplier archived in Xero (`code: contact_archived`) / name clash, 422 a
+409 a draft (never submitted, checked first) / being published / supplier archived in Xero (`code: contact_archived`) / name clash, 422 a
 refusal, 503 busy or unreachable). No Xero sign-in refuses the whole request (422), as a single
 publish does. What it does, for 20 new bills with about one file each about 26 Xero calls instead of
 about 125:

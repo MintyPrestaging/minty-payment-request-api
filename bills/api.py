@@ -64,6 +64,7 @@ from bills.services.expected_files import (
 from bills.services.payment_service import get_amount_due
 from bills.services.xero_http import RETRY_AFTER_SECONDS, XeroBusy
 from bills.services.xero_publish_service import (
+    DRAFT_NOT_SUBMITTED,
     PublishInProgress,
     _delete_xero_file,
     files_missing_in_xero,
@@ -570,6 +571,8 @@ def _xero_503(response: HttpResponse, detail: str):
 def _publish(request, bill_id: str, response: HttpResponse):
     check_publish_xero(request.entity_role)
     bill = _get_bill_or_404(bill_id, request.entity_id)
+    if bill.status == Bill.Status.DRAFT:  # never submitted: never an invoice (the user, 2026-12-24)
+        return 409, {"detail": DRAFT_NOT_SUBMITTED}
     # Xero optional (2026-11-10): nowhere to publish to; Settings Phase 2 (2026-11-11): still
     # matching.
     if refusal := publish_refusal(request.entity_id, bill, token=lambda: resolve_xero_access_token_for_entity(
