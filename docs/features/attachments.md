@@ -61,4 +61,4 @@ the browser does it in `minty-payment-request-web/e2e/04_xero_publish.spec.ts` (
 
 On publish every bill attachment is pushed to the invoice through the Files API as a full
 replace; the FileIds come back onto the rows (`xero_attachment_id`) so the next publish
-can clean up ([xero-publish.md](xero-publish.md)). A file Xero refuses for its rate limit (429) is sent again on a background thread after the publish answers (2026-12-23; xero-publish.md, "Xero's rate limit").
+can clean up ([xero-publish.md](xero-publish.md)). A file Xero refuses for its rate limit (429) is sent again on a background thread after the publish answers (2026-12-23; xero-publish.md, "Xero's rate limit"). A published bill counts the files Xero still lacks (`xero_files_missing`), and `POST /api/v1/bills/{bill_id}/xero/attachments/` uploads only those, adopting a file Xero already has under its slot name (2026-12-24; xero-publish.md, "Files missing in Xero").

@@ -228,6 +228,9 @@ class BillOut(Schema):
     updated_at: datetime
     attachments: list[BillAttachmentOut] = []
     line_items: list[LineItemOut] = []
+    # a published bill's files with no Xero file id (2026-12-24: "Published, but 1 attachment
+    # didn't upload" + Upload again); 0 when not published
+    xero_files_missing: int = 0
 
 
 class PublishedBillOut(BillOut):

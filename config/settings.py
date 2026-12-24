@@ -54,6 +54,9 @@ MIGRATION_MODULES = {"minty_db": None}
 
 #: The ``service`` on this API's api_error / job_error rows in ui_event (minty_shared.django.ui_events).
 MINTY_UI_EVENT_SERVICE = "payment-request-api"
+# Every Xero call takes its turn in the organisation's budget shared by all services (minty-shared
+# v0.43 xero_gate; the table xero_rate_budget, minty-db v0.41). Off only in tests.
+MINTY_XERO_GATE = True
 #: ui_event api_error rows (minty_shared.django.ui_events) belong to this module.
 MINTY_UI_EVENT_MODULE = "PAYMENT_REQUEST"
 
@@ -98,6 +101,8 @@ CORS_ALLOW_HEADERS = [
     "x-minty-session",  # the tab id on api_error rows (ui_event)
     "x-request-id",  # the front end's id for this call, on its error rows (ui_event)
 ]
+# A busy Xero's 503 says when to publish again (2026-12-24); the browser reads it only when exposed.
+CORS_EXPOSE_HEADERS = ["Retry-After"]
 
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"

@@ -829,6 +829,11 @@
           "xero_contact_id": {
             "title": "Xero Contact Id",
             "type": "string"
+          },
+          "xero_files_missing": {
+            "default": 0,
+            "title": "Xero Files Missing",
+            "type": "integer"
           }
         },
         "required": [
@@ -2742,6 +2747,11 @@
           "xero_contact_id": {
             "title": "Xero Contact Id",
             "type": "string"
+          },
+          "xero_files_missing": {
+            "default": 0,
+            "title": "Xero Files Missing",
+            "type": "integer"
           }
         },
         "required": [
@@ -5453,7 +5463,7 @@
     },
     "/api/v1/bills/{bill_id}/publish/": {
       "post": {
-        "description": "Build the Xero ACCPAY invoice, send it, upload attachments, and log everything.",
+        "description": "Build the Xero ACCPAY invoice, send it, upload attachments, and log everything. One publish of\na bill at a time (409); a 503 (Xero busy or unreachable) says when to try again (``Retry-After``,\n2026-12-24 - Bulk Publish tries again by itself).",
         "operationId": "bills_api_publish_bill_endpoint",
         "parameters": [
           {
@@ -5691,6 +5701,84 @@
         "summary": "Get xero sync detail with lines, payload, and response lines",
         "tags": [
           "Xero Bill Syncs"
+        ]
+      }
+    },
+    "/api/v1/bills/{bill_id}/xero/attachments/": {
+      "post": {
+        "description": "\"Upload again\" (2026-12-24): the files of a published bill Minty has no Xero id for go onto its\ninvoice; the invoice itself is not sent again, nothing is deleted, and a file Xero already has is\nrecorded instead of sent twice. 503 + ``Retry-After`` while Xero is busy.",
+        "operationId": "bills_api_upload_missing_xero_files_endpoint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bill_id",
+            "required": true,
+            "schema": {
+              "title": "Bill Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Send a published bill's missing files to its Xero invoice",
+        "tags": [
+          "Bills"
         ]
       }
     },

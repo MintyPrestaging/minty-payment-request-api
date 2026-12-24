@@ -2,10 +2,13 @@
 Publish a bill to Xero as an ACCPAY invoice, log sync records, and upload attachments.
 """
 
+import json
 import logging
 import re
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -17,6 +20,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from minty_db.models import Entity, XeroContactSync
 from minty_shared import images, logctx, names, ratelimit
+from minty_shared.django import xero_gate
 from minty_shared.django.ui_events import record_job_error
 
 from bills.models import (
@@ -70,6 +74,61 @@ def _busy_if_rate_limited(status: int | None) -> None:
         from bills.services.contact_service import XeroUnreachable
 
         raise XeroUnreachable(XERO_BUSY)
+
+
+#: Two people publishing the same bill at once (2026-12-24): the second is refused, never sent.
+PUBLISHING_ALREADY = "This payment request is being published already. Give it a moment, then refresh."
+
+
+class PublishInProgress(BillValidationError):
+    """Another request is publishing this bill (or sending its files) now - the endpoint answers 409."""
+
+
+@contextmanager
+def publishing(bill_id) -> Iterator[None]:
+    """One publish (or file re-send) of a bill at a time, across every worker: a session advisory
+    lock taken without waiting; ``PublishInProgress`` when another holds it."""
+    if connection.vendor != "postgresql":  # the SQLite test database has no advisory locks
+        yield
+        return
+    key = f"xero-publish:{bill_id}"
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", [key])
+        if not cursor.fetchone()[0]:
+            raise PublishInProgress(PUBLISHING_ALREADY)
+    try:
+        yield
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", [key])
+
+
+def _normalised(payload) -> str:
+    return json.dumps(payload, sort_keys=True, default=str)
+
+
+def _idempotency_key(bill, sync_type: str, payload) -> str:
+    """The ``Idempotency-Key`` of an invoice create or update (2026-12-24): the key of this bill's
+    last attempt of the same kind when that attempt got no answer from Xero (it could not be reached,
+    timed out, or Xero failed with a 5xx) and sent exactly this payload - so a retry after a lost
+    answer can never make a second invoice - else a new one."""
+    last = (
+        XeroBillSync.objects.filter(bill=bill, sync_type=sync_type)
+        .select_related("payload")
+        .order_by("-created_at")
+        .first()
+    )
+    if (
+        last is not None
+        and last.idempotency_key
+        and last.sync_status == XeroBillSync.SyncStatus.FAILED
+        and (last.http_status_code is None or last.http_status_code >= 500)
+    ):
+        sent = getattr(last, "payload", None)
+        if sent is not None and sent.request_json is not None and _normalised(sent.request_json) == _normalised(payload):
+            logger.info("publish: bill %s sends again with the key of its unanswered attempt %s", bill.id, last.id)
+            return last.idempotency_key
+    return str(uuid.uuid4())
 
 #: The organisation's base currency isn't the company's (2026-11-24): nothing is sent. Xero can't
 #: change its base currency, so the sentence points at Minty's.
@@ -244,7 +303,7 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
 
     # First publish — create a new Xero invoice via PUT /Invoices
     payload = _build_xero_invoice_payload(bill, entity, lock_dates)
-    idempotency_key = str(uuid.uuid4())
+    idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.CREATE_INVOICE, payload)
     sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=False)
 
     request_headers = {
@@ -252,6 +311,7 @@ def publish_bill_to_xero(bill_id: str, entity_id: str, user_id: str, access_toke
         "Xero-Tenant-Id": xero_org_id,
         "Content-Type": "application/json",
         "Accept": "application/json",
+        "Idempotency-Key": idempotency_key,
     }
 
     try:
@@ -341,7 +401,7 @@ def _update_bill_to_xero(
             void_response = send(
                 "post",
                 f"{XERO_API_BASE}/Invoices/{invoice_id}",
-                headers=request_headers,
+                headers={**request_headers, "Idempotency-Key": f"void-{invoice_id}"},
                 json=void_payload,
                 timeout=30,
             )
@@ -367,8 +427,9 @@ def _update_bill_to_xero(
         )
 
         # Step 2: Create a brand-new DRAFT invoice (no InvoiceID in the body).
-        idempotency_key = str(uuid.uuid4())
+        idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.UPDATE_INVOICE, payload)
         sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=True)
+        request_headers = {**request_headers, "Idempotency-Key": idempotency_key}
 
         try:
             response = send(
@@ -413,8 +474,9 @@ def _update_bill_to_xero(
         return {"bill": bill, "sync_id": str(sync.id)}
 
     # Normal update path — status is AUTHORISED, or was already DRAFT in Xero.
-    idempotency_key = str(uuid.uuid4())
+    idempotency_key = _idempotency_key(bill, XeroBillSync.SyncType.UPDATE_INVOICE, payload)
     sync = _create_sync_record(bill, user_id, idempotency_key, is_republish=True)
+    request_headers = {**request_headers, "Idempotency-Key": idempotency_key}
 
     try:
         response = send(
@@ -842,8 +904,6 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
     invoice_number = sync.response_invoice_number or ""
     access_token = resolve_xero_access_token_for_entity(entity_id, user_id)
 
-    # Deduplicate: if two BillAttachment rows share the same Attachment, only keep one.
-    seen_attachment_ids: set[str] = set()
     bill_attachments_qs = (
         bill.bill_attachments
         .select_related("attachment")
@@ -901,49 +961,13 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
             ba.id, ba.attachment_id, ba.attachment.original_name, ba.attachment.file_path,
         )
 
-    upload_idx = 0
     busy: list[dict] = []  # files Xero refused for its rate limit: sent again in the background
-    for ba in bill_attachments:
+    for ba, upload_idx in _attachment_slots(bill_attachments):
         att = ba.attachment
-
-        # Skip if a different BillAttachment row already uploaded this same Attachment.
-        if str(att.id) in seen_attachment_ids:
-            logger.warning(
-                "Xero attachment sync: skipping duplicate attachment=%s (already uploaded via another row)",
-                att.id,
-            )
+        prepared = _prepare_for_xero(s3, att, invoice_number, upload_idx)
+        if prepared is None:
             continue
-        seen_attachment_ids.add(str(att.id))
-
-        if att.is_deleted:
-            logger.info("Xero attachment sync: skipping deleted attachment=%s", att.id)
-            continue
-
-        file_bytes = _download_from_s3(s3, att)
-        if file_bytes is None:
-            logger.warning(
-                "Xero attachment sync: S3 download returned None attachment=%s path=%s",
-                att.id, att.file_path,
-            )
-            continue
-
-        ext = att.file_extension or (
-            att.original_name.rsplit(".", 1)[-1] if "." in att.original_name else "bin"
-        )
-        suffix = f"_{upload_idx}" if upload_idx > 0 else ""
-        raw_filename = f"{invoice_number}_PAYMENTREQUEST{suffix}.{ext}"
-        xero_filename = _sanitize_xero_filename(raw_filename)
-        content_type = _resolve_xero_content_type(att.mime_type, ext)
-        try:
-            # Xero takes no HEIC: an iPhone photo goes as .jpg, made now (the user, 2026-11-24)
-            file_bytes, content_type, xero_filename = images.for_xero(
-                file_bytes, content_type, xero_filename,
-            )
-        except images.ImageError as exc:
-            logger.error(
-                "Xero attachment sync: attachment=%s (HEIC) could not be made a JPEG: %s", att.id, exc,
-            )
-            continue
+        xero_filename, file_bytes, content_type = prepared
 
         logger.info(
             "Xero attachment sync: uploading slot=%d file=%s content_type=%s size=%d bytes",
@@ -957,12 +981,9 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
         except XeroBusy as refused:
             busy.append({"bill_attachment_id": str(ba.id), "filename": xero_filename, "data": file_bytes,
                          "content_type": content_type, "file_id": refused.file_id})
-            upload_idx += 1
             logger.warning("Xero attachment sync: Xero is busy for file=%s; sent again in the background",
                            xero_filename)
             continue
-
-        upload_idx += 1
 
         if file_id:
             ba.xero_attachment_id = file_id
@@ -981,6 +1002,152 @@ def _upload_bill_attachments_to_xero(bill, sync, entity_id, user_id, xero_org_id
         _resend_attachments_later(str(bill.id), invoice_id, str(entity_id), user_id, xero_org_id, busy)
 
 
+def _attachment_slots(bill_attachments) -> list[tuple]:
+    """The bill's files in the order and with the slot each gets in Xero's file names
+    (``<invoice>_PAYMENTREQUEST[_n].<ext>``): oldest first, a file shared by two rows once, deleted
+    files left out. One rule for the publish and for "Upload again" (2026-12-24)."""
+    slots, seen = [], set()
+    for ba in bill_attachments:
+        att = ba.attachment
+        if str(att.id) in seen:
+            logger.warning("Xero attachment sync: skipping duplicate attachment=%s (already sent via another row)",
+                           att.id)
+            continue
+        seen.add(str(att.id))
+        if att.is_deleted:
+            logger.info("Xero attachment sync: skipping deleted attachment=%s", att.id)
+            continue
+        slots.append((ba, len(slots)))
+    return slots
+
+
+def _slot_filename(invoice_number: str, slot: int, att) -> str:
+    ext = att.file_extension or (att.original_name.rsplit(".", 1)[-1] if "." in att.original_name else "bin")
+    suffix = f"_{slot}" if slot > 0 else ""
+    return _sanitize_xero_filename(f"{invoice_number}_PAYMENTREQUEST{suffix}.{ext}")
+
+
+def _prepare_for_xero(s3, att, invoice_number: str, slot: int):
+    """``(xero_filename, bytes, content_type)`` of one file as Xero takes it, or None (logged) when it
+    can't be read or made a JPEG."""
+    file_bytes = _download_from_s3(s3, att)
+    if file_bytes is None:
+        logger.warning("Xero attachment sync: S3 download returned None attachment=%s path=%s", att.id, att.file_path)
+        return None
+    xero_filename = _slot_filename(invoice_number, slot, att)
+    ext = xero_filename.rsplit(".", 1)[-1]
+    content_type = _resolve_xero_content_type(att.mime_type, ext)
+    try:
+        # Xero takes no HEIC: an iPhone photo goes as .jpg, made now (the user, 2026-11-24)
+        file_bytes, content_type, xero_filename = images.for_xero(file_bytes, content_type, xero_filename)
+    except images.ImageError as exc:
+        logger.error("Xero attachment sync: attachment=%s (HEIC) could not be made a JPEG: %s", att.id, exc)
+        return None
+    return xero_filename, file_bytes, content_type
+
+
+def files_missing_in_xero(bill) -> int:
+    """How many of a published bill's files Minty has no Xero file id for (2026-12-24: "Published,
+    but 1 attachment didn't upload"). 0 for a bill not published."""
+    if bill.published != Bill.PublishStatus.PUBLISHED:
+        return 0
+    rows = bill.bill_attachments.select_related("attachment").order_by("created_at")
+    seen, missing = set(), 0
+    for ba in rows:
+        if ba.attachment.is_deleted or ba.attachment_id in seen:
+            continue
+        seen.add(ba.attachment_id)
+        if not ba.xero_attachment_id:
+            missing += 1
+    return missing
+
+
+def _xero_files_on_invoice(access_token: str, xero_org_id: str, invoice_id: str) -> dict[str, str]:
+    """``{file name: FileId}`` of the files on the invoice in Xero. Unlike
+    ``_get_xero_files_for_invoice`` it never reads a failure as "no files": ``XeroBusy`` on Xero's
+    rate limit, ``BillValidationError`` on any other refusal - "Upload again" must not send a file
+    twice because it could not see what Xero has."""
+    url = f"{XERO_FILES_API_BASE}/Associations/{invoice_id}"
+    headers = {"Authorization": f"Bearer {access_token}", "Xero-Tenant-Id": xero_org_id, "Accept": "application/json"}
+    try:
+        resp = send("get", url, headers=headers, timeout=30)
+    except requests.RequestException as exc:
+        logger.warning("Xero files list request failed invoice=%s: %s", invoice_id, exc)
+        from bills.services.contact_service import XeroUnreachable
+
+        raise XeroUnreachable("I couldn't reach Xero just now. Mind trying again?") from None
+    if resp.status_code == 404:
+        return {}
+    if resp.status_code == 429:
+        raise XeroBusy()
+    if resp.status_code != 200:
+        logger.warning("Xero files list failed invoice=%s status=%s", invoice_id, resp.status_code)
+        raise BillValidationError("Xero didn't show the files on this invoice just now. Mind trying again?")
+    files: dict[str, str] = {}
+    for item in resp.json() or []:
+        file_id = item.get("FileId") or item.get("Id") or ""
+        name = item.get("Name") or item.get("FileName") or ""
+        if file_id and name:
+            files[name] = file_id
+    return files
+
+
+@logctx.log_step("xero.upload_missing_attachments")
+def upload_missing_attachments(bill_id: str, entity_id: str, user_id: str) -> Bill:
+    """"Upload again" (2026-12-24): put a published bill's files Minty has no Xero id for on its
+    invoice, and nothing else - the invoice is not sent again (a paid bill stays as it is in Xero) and
+    no file is deleted. Xero's files are read first: one already there under the name its slot gets
+    (the file arrived, only its id was lost) is recorded, not sent twice. Raises ``XeroBusy`` on
+    Xero's rate limit (the endpoint answers 503); a file that still fails stays missing."""
+    bill = _load_bill(bill_id, entity_id)
+    entity = _load_entity(entity_id)
+    if bill.published != Bill.PublishStatus.PUBLISHED:
+        raise BillValidationError("Publish this payment request first.")
+    xero_org_id = entity.xero_org_id
+    sync = _get_latest_successful_sync(str(bill.id), xero_org_id) if xero_org_id else None
+    if sync is None or not sync.response_invoice_id:
+        raise BillValidationError("This payment request isn't in the connected Xero organisation.")
+    access_token = resolve_xero_access_token_for_entity(entity_id, user_id)
+    if not access_token:
+        raise BillValidationError("The Xero connection needs reconnecting before I can upload.")
+    invoice_id, invoice_number = sync.response_invoice_id, sync.response_invoice_number or ""
+    rows = bill.bill_attachments.select_related("attachment").order_by("created_at")
+    slots = _attachment_slots(rows)
+    if all(ba.xero_attachment_id for ba, _ in slots):
+        return bill
+    in_xero = _xero_files_on_invoice(access_token, xero_org_id, invoice_id)
+    recorded = {ba.xero_attachment_id for ba in rows if ba.xero_attachment_id}
+    s3 = None
+    for ba, slot in slots:
+        if ba.xero_attachment_id:
+            continue
+        name = _slot_filename(invoice_number, slot, ba.attachment)
+        jpeg = name.rsplit(".", 1)[0] + ".jpg"
+        found = next(
+            ((n, in_xero[n]) for n in (name, jpeg) if n in in_xero and in_xero[n] not in recorded), None,
+        )
+        if found is not None:
+            file_name, file_id = found
+            logger.info("Upload again: bill=%s file=%s is in Xero already as %s; recorded", bill.id, file_name,
+                        file_id)
+        else:
+            s3 = s3 or _get_s3_client()
+            prepared = _prepare_for_xero(s3, ba.attachment, invoice_number, slot)
+            if prepared is None:
+                continue
+            file_name, data, content_type = prepared
+            file_id = _upload_and_associate_bill_attachment(
+                access_token, xero_org_id, invoice_id, file_name, data, content_type,
+            )
+            if not file_id:
+                logger.error("Upload again: file=%s of bill=%s is still not in Xero", file_name, bill.id)
+                continue
+        BillAttachment.objects.filter(id=ba.id).update(xero_attachment_id=file_id, xero_filename=file_name)
+        recorded.add(file_id)
+    log_audit(bill, Audit.Action.PUBLISHED_TO_XERO, user_id, "Attachments sent to Xero again")
+    return _load_bill(bill_id, entity_id)
+
+
 def _resend_attachments_later(bill_id, invoice_id, entity_id, user_id, xero_org_id, items) -> None:
     """``_resend_attachments`` on its own thread: the publish has answered, the files follow."""
 
@@ -992,6 +1159,7 @@ def _resend_attachments_later(bill_id, invoice_id, entity_id, user_id, xero_org_
             logger.exception("Xero attachment resend: failed for bill=%s", bill_id)
             record_job_error(ATTACHMENT_JOB, exc, entity_id=entity_id, user_id=user_id)
         finally:
+            xero_gate.close()
             connection.close()
 
     threading.Thread(target=logctx.carry_context(_run), daemon=True).start()
@@ -1638,6 +1806,7 @@ def upload_bankslip_background(bill_id, payment_id, entity_id, user_id, access_t
                 bill_id, payment_id, exc,
             )
         finally:
+            xero_gate.close()
             connection.close()
 
     # The copy of the request's context keeps its trace on the thread's lines.

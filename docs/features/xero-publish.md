@@ -80,6 +80,33 @@ A file still refused stays unsent: an ERROR line and a `job_error` row (`xero_at
 the next publish of the bill sends every file again (full replace). Any other refusal (a bad file)
 is not sent again. Bankslips are not re-sent: a busy one is logged and stays unsent.
 
+**One budget per organisation (2026-12-24, minty-shared-py v0.43):** each call also takes its turn
+in the organisation's budget, shared with Petty Cash's publish and accounts-api's sync
+(`minty_shared.django.xero_gate`, the table `xero_rate_budget`: about 50 calls a minute and 4 at
+once per organisation, below Xero's 60 and 5, on the gate's own connection). A call held back too
+long reads as Xero's 429 with `Retry-After` of at least 5 s. Every 503 `XERO_BUSY` now carries a
+**`Retry-After`** header (Xero's wait, else 20 s, `RETRY_AFTER_SECONDS`) so the web can publish the
+bill again by itself. `MINTY_XERO_GATE` is required (True in `config/settings.py`, False in
+`config/settings_test.py`).
+
+**No duplicate invoice (2026-12-24):**
+- One publish of a bill at a time: a session advisory lock `xero-publish:<bill>` (try only,
+  Postgres only); a second answers **409** "This payment request is being published already."
+- The invoice create, the recreate-as-DRAFT and the update send an `Idempotency-Key` (Xero keeps
+  the answer for a repeated key). The key is the last sync's of the same type when that one FAILED
+  without Xero's answer (no status, or 5xx) and sent the same payload; otherwise a new uuid. The
+  void sends `void-<invoice id>`. Supplier creation sends none: Xero refuses a second contact of a
+  name, and `xero_contact_for` searches Xero first.
+
+**Files missing in Xero (2026-12-24):** the bill's answer carries `xero_files_missing` - active,
+non-duplicate attachments of a published bill with no Xero file id. **`POST
+/api/v1/bills/{bill_id}/xero/attachments/`** ("Upload again", the publish's permission) lists the
+invoice's files in Xero first; a missing file whose slot name (`<invoice number>_PAYMENTREQUEST[_n]`,
+the publish's order) Xero already has, and that no other row holds, is only recorded; otherwise it
+is uploaded and associated. It never deletes and never sends the invoice again (a paid bill keeps
+its invoice). 200 with the bill, 409 not published / being published, 422, 503 `Retry-After` when
+Xero is busy. An audit line names the files.
+
 ## Chart of accounts and contacts
 
 Minty syncs `entity_bill_account_xero` (the account-code picker) and `xero_contact_sync`
@@ -93,7 +120,7 @@ in Xero and caches it.
 
 `bills/tests/test_xero_publish.py`, `test_xero_publish_org_switch.py`,
 `test_xero_publish_contact_fallback.py`, `test_xero_publish_bankslip.py`,
-`test_xero_token_service.py`, `test_xero_rate_limit.py` (Xero's 429: waits, busy, files sent again), `test_contact_*.py`; for real, against a Demo Company,
+`test_xero_token_service.py`, `test_xero_rate_limit.py` (Xero's 429: waits, busy, files sent again), `test_xero_publish_safety.py` (the key reused or new, the lock's 409, `Retry-After`, missing files counted and uploaded again), `test_contact_*.py`; for real, against a Demo Company,
 `minty-payment-request-web/e2e/04_xero_publish.spec.ts` with `E2E_XERO=1`.
 
 ## An archived supplier at publish; an account gone from Xero (the owner, 2026-12-02; the user, 2026-12-11; A3, 2026-11-19)

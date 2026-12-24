@@ -8,6 +8,10 @@ os.environ.setdefault("S3_URL", "https://test-key:test-secret@s3.us-east-1.examp
 from config.dburl import parse_database_url  # noqa: E402
 from config.settings import *  # noqa: F401, F403, E402
 
+# The test database is built from minty-db v0.28, which has no xero_rate_budget: the shared Xero
+# budget is off here (minty-petty-cash-api tests the gate against a real database).
+MINTY_XERO_GATE = False
+
 # Two test databases, chosen by MINTY_TEST_PG_URI:
 #
 #   unset  -> SQLite in memory, every table built FROM minty-db's models (MIGRATION_MODULES has

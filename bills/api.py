@@ -60,7 +60,15 @@ from bills.services.expected_files import (
     record_upload_failure,
 )
 from bills.services.payment_service import get_amount_due
-from bills.services.xero_publish_service import _delete_xero_file, publish_bill_to_xero
+from bills.services.xero_http import RETRY_AFTER_SECONDS, XeroBusy
+from bills.services.xero_publish_service import (
+    PublishInProgress,
+    _delete_xero_file,
+    files_missing_in_xero,
+    publish_bill_to_xero,
+    publishing,
+    upload_missing_attachments,
+)
 from bills.services.xero_token_service import resolve_xero_access_token_for_entity
 from core.exceptions import BillValidationError
 from core.permissions import (
@@ -139,6 +147,7 @@ def _bill_to_out(bill: Bill) -> dict:
         "updated_at": bill.updated_at,
         "attachments": attachments,
         "line_items": line_items,
+        "xero_files_missing": files_missing_in_xero(bill),
     }
 
 
@@ -517,9 +526,24 @@ def return_bill(request, bill_id: str, payload: ReturnBillIn):
     response={200: PublishedBillOut, 404: ErrorOut, 409: ErrorOut, 422: ErrorOut, 503: ErrorOut},
     summary="Publish a bill to Xero",
 )
-def publish_bill_endpoint(request, bill_id: str):
-    """Build the Xero ACCPAY invoice, send it, upload attachments, and log everything."""
+def publish_bill_endpoint(request, bill_id: str, response: HttpResponse):
+    """Build the Xero ACCPAY invoice, send it, upload attachments, and log everything. One publish of
+    a bill at a time (409); a 503 (Xero busy or unreachable) says when to try again (``Retry-After``,
+    2026-12-24 - Bulk Publish tries again by itself)."""
     check_not_system_superuser(request, "publish bills")
+    try:
+        with publishing(bill_id):
+            return _publish(request, bill_id, response)
+    except PublishInProgress as busy:
+        return 409, {"detail": str(busy)}
+
+
+def _xero_503(response: HttpResponse, detail: str):
+    response["Retry-After"] = str(RETRY_AFTER_SECONDS)
+    return 503, {"detail": detail}
+
+
+def _publish(request, bill_id: str, response: HttpResponse):
     check_publish_xero(request.entity_role)
     bill = _get_bill_or_404(bill_id, request.entity_id)
     # Xero optional (2026-11-10): nowhere to publish to; Settings Phase 2 (2026-11-11): still
@@ -547,7 +571,7 @@ def publish_bill_endpoint(request, bill_id: str):
     except ContactRestoreRefused as refused:
         return 409, {"detail": str(refused)}
     except XeroUnreachable as unreachable:
-        return 503, {"detail": str(unreachable)}
+        return _xero_503(response, str(unreachable))
     try:
         result = publish_bill_to_xero(
             bill_id=bill_id,
@@ -556,7 +580,7 @@ def publish_bill_endpoint(request, bill_id: str):
             access_token=access_token or "",
         )
     except XeroUnreachable as unreachable:  # Xero busy (its rate limit) after the waits, 2026-12-23
-        return 503, {"detail": str(unreachable)}
+        return _xero_503(response, str(unreachable))
 
     # Do not take the service's word for it. Every failure path in
     # publish_bill_to_xero raises today, but the endpoint returning 200 is
@@ -571,6 +595,35 @@ def publish_bill_endpoint(request, bill_id: str):
             )
 
     return {**_bill_to_out(result["bill"]), "restored_contacts": restored}
+
+
+@bills_router.post(
+    "/{bill_id}/xero/attachments/",
+    response={200: BillOut, 404: ErrorOut, 409: ErrorOut, 422: ErrorOut, 503: ErrorOut},
+    summary="Send a published bill's missing files to its Xero invoice",
+)
+def upload_missing_xero_files_endpoint(request, bill_id: str, response: HttpResponse):
+    """"Upload again" (2026-12-24): the files of a published bill Minty has no Xero id for go onto its
+    invoice; the invoice itself is not sent again, nothing is deleted, and a file Xero already has is
+    recorded instead of sent twice. 503 + ``Retry-After`` while Xero is busy."""
+    from bills.services.contact_service import XeroUnreachable
+
+    check_not_system_superuser(request, "publish bills")
+    check_publish_xero(request.entity_role)
+    _get_bill_or_404(bill_id, request.entity_id)
+    try:
+        with publishing(bill_id):
+            bill = upload_missing_attachments(bill_id, request.entity_id, str(request.auth_user.id))
+    except PublishInProgress as busy:
+        return 409, {"detail": str(busy)}
+    except XeroBusy:
+        return _xero_503(response, XERO_BUSY_UPLOAD)
+    except XeroUnreachable as unreachable:
+        return _xero_503(response, str(unreachable))
+    return _bill_to_out(bill)
+
+
+XERO_BUSY_UPLOAD = "Xero is busy just now. Wait a minute, then upload again."
 
 
 # ═══════════════════════════════════════════════════════════════════════════

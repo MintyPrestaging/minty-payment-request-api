@@ -1,7 +1,9 @@
 """Every call Payment Request makes to Xero goes through ``send`` (2026-12-23): a refusal for Xero's
 rate limit (429) is sent again when Xero's wait is one ``minty_shared.ratelimit`` allows - a few
 seconds while a person waits for the publish, up to a minute on the background file re-send
-(``ratelimit.patient``). What Xero still refuses is "busy" (``XERO_BUSY``, a 503), never a
+(``ratelimit.patient``). Since 2026-12-24 each call first takes its turn in the organisation's
+budget shared by every Minty service and worker (``minty_shared.django.xero_gate``); a turn too far
+off answers as Xero's 429 does, without calling Xero. What Xero still refuses is "busy" (``XERO_BUSY``, a 503), never a
 validation error: 2026-12-21's "Xero rejected the invoice:" had nothing after the colon because a
 429's body is empty.
 """
@@ -9,9 +11,11 @@ validation error: 2026-12-21's "Xero rejected the invoice:" had nothing after th
 from __future__ import annotations
 
 import requests
-from minty_shared import ratelimit
+from minty_shared.django import xero_gate
 
 XERO_BUSY = "Xero is busy just now. Wait a minute, then publish again."
+#: What a 503 for Xero (busy or unreachable) tells the front end to wait before it tries again.
+RETRY_AFTER_SECONDS = 20
 
 
 class XeroBusy(Exception):
@@ -24,7 +28,7 @@ class XeroBusy(Exception):
 
 
 def send(verb: str, url: str, **kwargs) -> requests.Response:
-    """``requests.<verb>(url, **kwargs)`` with Xero's rate limit waited out where allowed. Raises
-    ``requests.RequestException`` when Xero can't be reached."""
-    return ratelimit.call(lambda: getattr(requests, verb)(url, **kwargs),
-                          what=f"Xero {verb.upper()} {url.split('?', 1)[0]}")
+    """``requests.<verb>(url, **kwargs)`` in the organisation's shared Xero budget, with Xero's rate
+    limit waited out where allowed. Raises ``requests.RequestException`` when Xero can't be
+    reached."""
+    return xero_gate.send(verb, url, **kwargs)
