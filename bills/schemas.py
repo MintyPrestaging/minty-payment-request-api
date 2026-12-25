@@ -238,6 +238,8 @@ class BillOut(Schema):
     xero_files_missing: int = 0
     publishing: bool = False
     publish_refused_reason: str | None = None
+    #: an invoice in the company's current Xero organisation (2026-12-25): the web offers Republish
+    in_xero: bool = False
 
 
 class PublishedBillOut(BillOut):
@@ -301,6 +303,8 @@ class BillListOut(Schema):
     #: bulk publish in the background (2026-12-24): queued and not done yet, or why the job refused it
     publishing: bool = False
     publish_refused_reason: str | None = None
+    #: an invoice in the company's current Xero organisation (2026-12-25): the web offers Republish
+    in_xero: bool = False
 
 
 class BillExportIn(Schema):

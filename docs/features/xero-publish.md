@@ -164,6 +164,11 @@ before the job runs refuses each bill with the reconnect sentence. A job that br
   (a deploy) and it reads "The publish was interrupted. Publish it again."
 - **What the list and the bill read:** `publishing: bool` and `publish_refused_reason` (only while not
   published) on `GET /bills/` (one annotated query, `with_publish_state`) and on the bill's detail.
+- **`in_xero: bool`** on the bill and each list row (2026-12-25, `bills_in_xero`, one query a list): a
+  successful publish into the company's current Xero organisation exists - the sync a republish would
+  update (`_select_successful_sync`; a sync with no recorded organisation counts). A bill Xero refused
+  afterwards (paid or deleted there: 409 `xero_paid` / `xero_deleted`) reads `published = failed` but
+  stays `in_xero`, so the web offers Republish, not Publish.
 - A single publish (`POST /bills/{id}/publish/`) of a queued bill answers 409 with the same sentence;
   single publish stays synchronous.
 - Tests: `test_publish_queue.py`.

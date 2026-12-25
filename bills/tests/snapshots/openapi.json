@@ -645,6 +645,11 @@
             "title": "Id",
             "type": "string"
           },
+          "in_xero": {
+            "default": false,
+            "title": "In Xero",
+            "type": "boolean"
+          },
           "invoice_date": {
             "anyOf": [
               {
@@ -789,6 +794,11 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "in_xero": {
+            "default": false,
+            "title": "In Xero",
+            "type": "boolean"
           },
           "invoice_date": {
             "anyOf": [
@@ -2821,6 +2831,11 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "in_xero": {
+            "default": false,
+            "title": "In Xero",
+            "type": "boolean"
           },
           "invoice_date": {
             "anyOf": [

@@ -1792,6 +1792,21 @@ def _sync_org(sync: XeroBillSync) -> str:
     return headers.get("Xero-Tenant-Id") or ""
 
 
+def bills_in_xero(entity_id, bill_ids) -> set[str]:
+    """Which of ``bill_ids`` have an invoice in the company's current Xero organisation - a publish
+    would update it, as ``_select_successful_sync`` picks (2026-12-25: a bill Xero then refused as
+    paid or deleted reads ``published = failed``, yet the web should offer Republish). One query."""
+    ids = [str(i) for i in bill_ids]
+    if not ids:
+        return set()
+    org = Entity.objects.filter(id=entity_id).values_list("xero_org_id", flat=True).first()
+    if not org:
+        return set()
+    rows = XeroBillSync.objects.filter(bill_id__in=ids, sync_status=XeroBillSync.SyncStatus.SUCCESS
+                                       ).select_related("payload")
+    return {str(s.bill_id) for s in rows if _sync_org(s) in ("", str(org))}
+
+
 def _select_successful_sync(bill_id: str, xero_org_id):
     """Pick the sync to republish against.
 

@@ -68,6 +68,7 @@ from bills.services.xero_publish_service import (
     DRAFT_NOT_SUBMITTED,
     PublishInProgress,
     _delete_xero_file,
+    bills_in_xero,
     files_missing_in_xero,
     publish_bill_to_xero,
     publishing,
@@ -152,6 +153,7 @@ def _bill_to_out(bill: Bill) -> dict:
         "attachments": attachments,
         "line_items": line_items,
         "xero_files_missing": files_missing_in_xero(bill),
+        "in_xero": str(bill.id) in bills_in_xero(bill.entity_id, [bill.id]),
         **dict(zip(("publishing", "publish_refused_reason"), publish_queue.for_bill(bill), strict=True)),
     }
 
@@ -341,6 +343,7 @@ def list_bills(request, filters: Query[BillFilterQuery]):
     bills = list(qs[offset : offset + page_size].prefetch_related("line_items"))
     views = chart_view.accounts(li.account_id for b in bills for li in b.line_items.all())
     names = chart_view.contacts(b.contact_id for b in bills)
+    in_xero = bills_in_xero(request.entity_id, [b.id for b in bills])
     return [
         {
             "id": str(b.id),
@@ -359,6 +362,7 @@ def list_bills(request, filters: Query[BillFilterQuery]):
             "created_at": b.created_at,
             "uploaded_by": b.uploaded_by,
             "paid_at": b.paid_at,
+            "in_xero": str(b.id) in in_xero,
             **dict(zip(("publishing", "publish_refused_reason"), publish_queue.state_of(b), strict=True)),
         }
         for b in bills
