@@ -191,7 +191,9 @@ LOG_DIR = BASE_DIR / "logs"
 LOGGING = logging_config(
     # minty-shared: the invoice reader's one log line and storage's retries (minty_shared.ai,
     # .storage) - unconfigured, their INFO lines were never written anywhere.
-    {"minty-api": "core.log", "minty-api.http": "api.log", "minty-shared": "core.log"},
+    {"minty-api": "core.log", "minty-api.http": "api.log", "minty-shared": "core.log",
+     # minty_shared.* (the Xero gate, ratelimit, tokens, client, ui_events): bare until 2026-12-25
+     "minty_shared": "core.log"},
     log_dir=LOG_DIR,
     no_propagate=["minty-api.http"],
     level=LOG_LEVEL,

@@ -141,3 +141,20 @@ def test_a_sign_in_logs_nothing_derived_from_the_key(
     key_hash = hashlib.sha256(settings.SECRET_KEY.encode()).hexdigest()[:16]
     text = "\n".join(r.getMessage() for r in lines)
     assert key_hash not in text and "key_len" not in text and "key_hash" not in text
+
+
+@pytest.mark.parametrize("name", ["minty_shared.xero_gate", "minty_shared.ratelimit", "minty_shared.tokens",
+                                  "minty_shared.client", "minty_shared.ui_events"])
+def test_minty_shareds_own_loggers_write_the_one_line(name):
+    """TESTING 2026-12-25: minty-shared-py's ``minty_shared.*`` loggers (the Xero gate's waits among them)
+    were configured nowhere here, so Python printed them bare (no time, level or trace) and dropped INFO."""
+    from django.conf import settings as django_settings
+
+    config = django_settings.LOGGING
+    parts = name.split(".")
+    conf = next((config["loggers"][".".join(parts[:i])] for i in range(len(parts), 0, -1)
+                 if ".".join(parts[:i]) in config.get("loggers", {})), config.get("root"))
+    assert conf is not None, f"{name} reaches no configured logger"
+    assert "console" in conf["handlers"]
+    assert config["handlers"]["console"]["formatter"] == "minty"
+    assert logging.getLevelName(conf.get("level", "WARNING")) <= logging.INFO
