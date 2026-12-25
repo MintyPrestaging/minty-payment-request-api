@@ -84,6 +84,15 @@ out of that add-back and of the database fallback. Its publish is refused anyway
 Restored in Xero, the next sync sets the copy back to `ACTIVE` and it is listed again
 (`test_a_contact_archived_in_xero_is_off_the_picker`).
 
+**Of several rows of one name, the Xero-linked one is listed (2026-12-24, Lazy Sunday).** An
+organisation change left a copy of every supplier with no Xero id (accounts-api, fixed there the
+same day). The list sorted by name and then id, and kept the first of each name, so a copy whose row
+uuid sorted before the Xero contact id hid the real contact; picked, the copy was saved on the bill
+again and its publish failed (`uq_xcs_entity_contact`, fixed in `_contact_ready`). The sort now puts
+a contact kept only in Minty after the linked one of its name, and `held_contact` (the "+ Add" name
+match) answers the linked row when there is one. A supplier kept only in Minty with no twin is still
+listed (`bills/tests/test_contact_linked_first.py`).
+
 **Never blocked behind Xero, never a duplicate (owner, 2026-11-12).** `POST` returns the
 company's active supplier of that name when it has one (case, spaces and punctuation ignored -
 `minty_shared.names`, the user 2026-11-23: "7 Eleven" is "7-Eleven"), looked for - like a deleted

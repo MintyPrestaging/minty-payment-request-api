@@ -299,9 +299,19 @@ def get_entity_bill_contacts(
             "Loaded %d contacts from DB for entity %s", len(contacts), entity_id
         )
 
+    # Of several rows of one name the Xero-linked one is kept, never a row kept only in Minty
+    # (Lazy Sunday, 2026-12-24: a copy an organisation change left behind, whose row id sorted
+    # first, hid the real contact - picked, it was saved again and the publish failed).
+    minty_only = {
+        str(row_id)
+        for row_id in XeroContactSync.objects.filter(entity_id=entity_id)
+        .filter(Q(xero_contact_id__isnull=True) | Q(xero_contact_id=""))
+        .values_list("id", flat=True)
+    }
     contacts.sort(
         key=lambda c: (
             (c.get("name") or "").lower(),
+            c.get("id") in minty_only,
             c.get("xero_contact_id") or "",
         )
     )
@@ -313,18 +323,17 @@ def get_entity_bill_contacts(
 def held_contact(entity_id: str, name: str) -> XeroContactSync | None:
     """The company's active supplier of that name (case, spaces and punctuation ignored -
     ``minty_shared.names``, the user 2026-11-23) on its list - never one of an organisation it was
-    connected to before (``xero_org_scope``) - if any."""
+    connected to before (``xero_org_scope``) - if any: the one linked to Xero when there is one, never
+    a copy of its name kept only in Minty (Lazy Sunday, 2026-12-24)."""
     org = Entity.objects.filter(id=entity_id).values_list("xero_org_id", flat=True).first()
-    return next(
-        (
-            row
-            for row in XeroContactSync.objects.filter(
-                entity_id=entity_id, record_status="active", merged_into__isnull=True
-            ).filter(xero_org_scope(org))
-            if names.same_name(row.name, name)
-        ),
-        None,
-    )
+    same = [
+        row
+        for row in XeroContactSync.objects.filter(
+            entity_id=entity_id, record_status="active", merged_into__isnull=True
+        ).filter(xero_org_scope(org))
+        if names.same_name(row.name, name)
+    ]
+    return next((row for row in same if row.xero_contact_id), same[0] if same else None)
 
 
 def _kept_in_minty(entity: Entity, name: str) -> dict:
