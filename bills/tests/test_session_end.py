@@ -16,6 +16,8 @@ from django.conf import settings
 from django.test import Client
 from minty_db.models import Entity, User, UserEntity
 
+from core.exceptions import error_body
+
 SESSION_URL = "/api/v1/auth/session"
 
 
@@ -70,7 +72,7 @@ def test_a_token_whose_sign_in_has_ended_is_401(client, member, hub_sessions):
     resp = _get(client, _token(user.id, entity.id, sid="gone"), entity.id)
     # The reason (owner, 2026-11-19): the web says "Your session has expired", never renews.
     assert resp.status_code == 401
-    assert resp.json() == {"detail": "Unauthorized", "reason": "session_expired"}
+    assert resp.json() == error_body("Unauthorized", reason="session_expired")
 
 
 def test_accounts_api_unreachable_refuses_a_sign_in_not_confirmed_lately_with_a_503(client, member, hub_sessions):
@@ -79,7 +81,7 @@ def test_accounts_api_unreachable_refuses_a_sign_in_not_confirmed_lately_with_a_
     hub_sessions.unreachable()
     resp = _get(client, _token(user.id, entity.id, sid="s1"), entity.id)
     assert resp.status_code == 503
-    assert resp.json() == {"detail": "Minty can't check your sign-in just now. Try again in a minute."}
+    assert resp.json() == error_body("Minty can't check your sign-in just now. Try again in a minute.")
 
 
 def test_someone_who_owes_the_terms_is_refused_with_a_403_until_they_accept(client, member, hub_sessions):
@@ -88,7 +90,7 @@ def test_someone_who_owes_the_terms_is_refused_with_a_403_until_they_accept(clie
     hub_sessions.owe_terms("s1")
     resp = _get(client, _token(user.id, entity.id, sid="s1"), entity.id)
     assert resp.status_code == 403
-    assert resp.json() == {"detail": "Accept Minty's terms to continue.", "code": "terms_acceptance_required"}
+    assert resp.json() == error_body("Accept Minty's terms to continue.", code="terms_acceptance_required")
     hub_sessions.accept_terms("s1")
     assert _get(client, _token(user.id, entity.id, sid="s1"), entity.id).status_code == 200
 
@@ -99,13 +101,13 @@ def test_an_expired_token_whose_sign_in_has_ended_says_so(client, member, hub_se
     hub_sessions.end("gone")
     resp = _get(client, _token(user.id, entity.id, sid="gone", seconds_from_now=-3600), entity.id)
     assert resp.status_code == 401
-    assert resp.json() == {"detail": "Unauthorized", "reason": "session_expired"}
+    assert resp.json() == error_body("Unauthorized", reason="session_expired")
 
 
 def test_an_expired_token_whose_sign_in_lives_is_renewed_quietly(client, member, hub_sessions):
     user, entity = member
     resp = _get(client, _token(user.id, entity.id, sid="s1", seconds_from_now=-3600), entity.id)
-    assert resp.status_code == 401 and resp.json() == {"detail": "Unauthorized"}
+    assert resp.status_code == 401 and resp.json() == error_body("Unauthorized")
     assert hub_sessions.calls == ["s1"]
 
 

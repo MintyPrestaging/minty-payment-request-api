@@ -61,7 +61,7 @@ token side in [authentication.md](authentication.md).
    - **paid in Xero** (`AmountPaid`/`AmountCredited`/`Payments`) **and unchanged** in Minty
      (`_same_invoice`: supplier, dates, numbers, currency, each line's description, account, tax and
      amount) - published as it is, a sync row recorded from Xero's copy and the audit "… is already
-     in Xero as it is"; **paid and changed** - **409** `{"detail": XERO_PAID, "code": "xero_paid"}`
+     in Xero as it is"; **paid and changed** - **409** `{"error": XERO_PAID, "code": "xero_paid"}`
      (Minty's sentence, never Xero's "not of valid status for modification");
    - **deleted or voided** (404, `DELETED`, `VOIDED`) - **409** `code` `xero_deleted`
      (`XERO_DELETED`); nothing is made again unasked (the old record stays). The bill page's

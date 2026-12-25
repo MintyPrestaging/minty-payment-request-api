@@ -20,14 +20,14 @@ a hash prefix of the key, never the key). The claims Minty puts in
 Minty sign-in still lives - the ask keeps it alive, so every call here is activity. Signed out
 of Minty, or 60 minutes without activity: 401, and the web hands the person over again on the
 same page. A token with no `sid` (minted before Phase 9) passes until it expires; accounts-api
-unreachable is logged at ERROR and (minty-shared v0.9, owner 2026-11-19: "short grace, then refuse") the token is honoured only while that sign-in was confirmed alive in the last 5 minutes, then the request is refused 503 "Minty can't check your sign-in just now. Try again in a minute." (`SessionCheckUnavailableError`) - nobody is signed out by an outage, and a sign-in known to have ended stays ended (`{"detail": ...}`, `core/exceptions.py`). The Terms (minty-shared v0.30, the T&C rework 2026-12-02, fail closed): the touch also says whether the person still owes Minty's Terms, and unless it says explicitly that they don't, the request is refused 403 `{"detail": "Accept Minty's terms to continue.", "code": "terms_acceptance_required"}` (`TermsOwedError`, `core/exceptions.py`); the app sends the person to the acceptance panel. Only "alive and nothing owed" is remembered, so the first request after accepting passes. There is **no token refresh** any more:
+unreachable is logged at ERROR and (minty-shared v0.9, owner 2026-11-19: "short grace, then refuse") the token is honoured only while that sign-in was confirmed alive in the last 5 minutes, then the request is refused 503 "Minty can't check your sign-in just now. Try again in a minute." (`SessionCheckUnavailableError`) - nobody is signed out by an outage, and a sign-in known to have ended stays ended (`{"error": ...}`, `core/exceptions.py`). The Terms (minty-shared v0.30, the T&C rework 2026-12-02, fail closed): the touch also says whether the person still owes Minty's Terms, and unless it says explicitly that they don't, the request is refused 403 `{"error": "Accept Minty's terms to continue.", "code": "terms_acceptance_required"}` (`TermsOwedError`, `core/exceptions.py`); the app sends the person to the acceptance panel. Only "alive and nothing owed" is remembered, so the first request after accepting passes. There is **no token refresh** any more:
 the 8-hour `POST /api/auth/token/refresh` (and `BILLING_TOKEN_HOURS`) is gone (404), so
 Payment Request signs out when Minty does. minty-accounts-api's authentication.md section 3.3
 is the whole design.
 
 **"Your session has expired" (owner, 2026-11-19).** When the sign-in has ENDED - the token still
 valid, or run out too (`minty_shared.tokens.session_ended`: signature good, expiry ignored, its
-`sid`'s sign-in gone) - the 401 is `{"detail": "Unauthorized", "reason": "session_expired"}`
+`sid`'s sign-in gone) - the 401 is `{"error": "Unauthorized", "reason": "session_expired"}` (the shared error format; `detail` repeats it for one release)
 (`core/exceptions.py`'s `AuthenticationError` handler; ninja's own body otherwise, unchanged), and
 the web says the session has expired and sends the person to sign in instead of handing over
 quietly. Any other 401 carries no reason (`bills/tests/test_session_end.py`).
@@ -55,7 +55,7 @@ For each request the class:
    (`core.entitlements.module_state`). A free trial is over at `trial_end` when subscription-api's
    hourly `close-trials` pass will expire it (`minty_shared.trials`: no payer, or a never-billed
    cancelled trial; one with a payer waits for the pass, which may convert it). The 403 is
-   `{"detail": <sentence>, "code": "module_off", "reason": "trial_ended" | "module_off"}`
+   `{"error": <sentence>, "code": "module_off", "reason": "trial_ended" | "module_off"}` (+ `detail` for one release)
    (`core.exceptions.ModuleOffError`) - "Your Payment Request free trial has ended. An admin can
    subscribe in Module & Subscription." or "Payment Request isn't switched on for this entity. An
    admin can turn it on in Module & Subscription." The `SelfBearerAuth` endpoints still answer.

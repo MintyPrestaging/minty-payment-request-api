@@ -20,6 +20,7 @@ from minty_shared.django import ai_allowance
 from bills.models import EntityBillAccountXero
 from bills.services import invoice_reader
 from bills.tests.conftest import MODEL_PRICES
+from core.exceptions import error_body
 
 pytestmark = pytest.mark.django_db
 
@@ -287,7 +288,7 @@ def test_a_file_the_reader_cannot_take_is_refused(api_client, auth_headers, test
                                                   model, body, message):
     resp = _extract(api_client, auth_headers, body=body)
 
-    assert resp.status_code == 422 and resp.json() == {"detail": message}
+    assert resp.status_code == 422 and resp.json() == error_body(message)
     assert model.requests == []
 
 
@@ -296,7 +297,7 @@ def test_two_files_are_refused(api_client, auth_headers, test_user_entity, lists
 
     resp = _extract(api_client, auth_headers, files=files)
 
-    assert resp.status_code == 422 and resp.json() == {"detail": "Attach one invoice at a time."}
+    assert resp.status_code == 422 and resp.json() == error_body("Attach one invoice at a time.")
     assert model.requests == []
 
 

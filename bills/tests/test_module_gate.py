@@ -2,7 +2,8 @@
 refused while Payment Request is off - known gap 2026-12-02, Payment Request's half (Petty Cash's
 shipped 2026-12-04). A free trial is over at ``trial_end`` when the hourly pass will expire it
 (``minty_shared.trials``), so the cut lands then, not mid-session up to an hour later. The 403 is
-``{"detail": <sentence>, "code": "module_off", "reason": "trial_ended" | "module_off"}``; the web
+``{"error": <sentence>, "code": "module_off", "reason": "trial_ended" | "module_off"}`` (the shared
+error format; ``detail`` repeats the sentence for one release); the web
 shows its one dialog on the code. Person-level calls (``/auth/entitlements``) still answer."""
 
 from __future__ import annotations
@@ -17,19 +18,20 @@ from django.test import Client
 from minty_db.models import Entity, EntityModuleSubscription, User, UserEntity
 
 from bills.models import EntityFunction, EntityFunctionMap
+from core.exceptions import error_body
 
 pytestmark = [pytest.mark.django_db, pytest.mark.module_gate]
 
-TRIAL_ENDED = {
-    "detail": "Your Payment Request free trial has ended. An admin can subscribe in Module & Subscription.",
-    "code": "module_off",
-    "reason": "trial_ended",
-}
-SWITCHED_OFF = {
-    "detail": "Payment Request isn't switched on for this entity. An admin can turn it on in Module & Subscription.",
-    "code": "module_off",
-    "reason": "module_off",
-}
+TRIAL_ENDED = error_body(
+    "Your Payment Request free trial has ended. An admin can subscribe in Module & Subscription.",
+    code="module_off",
+    reason="trial_ended",
+)
+SWITCHED_OFF = error_body(
+    "Payment Request isn't switched on for this entity. An admin can turn it on in Module & Subscription.",
+    code="module_off",
+    reason="module_off",
+)
 # Company calls of every kind: requests, the Xero side, the Payment Settings data.
 COMPANY_CALLS = ["/api/v1/bills/", "/api/v1/auth/xero-status", "/api/v1/entity-bill-accounts/"]
 

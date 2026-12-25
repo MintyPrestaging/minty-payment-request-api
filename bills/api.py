@@ -74,7 +74,7 @@ from bills.services.xero_publish_service import (
     upload_missing_attachments,
 )
 from bills.services.xero_token_service import resolve_xero_access_token_for_entity
-from core.exceptions import BillValidationError
+from core.exceptions import BillValidationError, error_body
 from core.permissions import (
     check_bill_mutable,
     check_create_bill,
@@ -248,7 +248,7 @@ def export_bills_csv(request, payload: BillExportIn):
     try:
         bills, filename = bill_csv.chosen_bills(request.entity_id, payload.ids)
     except bill_csv.NothingToExport as nothing:
-        return 404, {"detail": nothing.message}
+        return 404, error_body(nothing.message)
     resp = HttpResponse(bill_csv.to_csv(bills), content_type="text/csv; charset=utf-8")
     resp["Content-Disposition"] = f"attachment; filename={filename}"
     resp["Cache-Control"] = "no-store"
@@ -470,42 +470,36 @@ def return_bill(request, bill_id: str, payload: ReturnBillIn):
 
     if action == "void":
         if bill.status != Bill.Status.RETURNED:
-            return 422, {
-                "detail": "Only bills in 'Returned' status can be voided via this action."
-            }
+            return 422, error_body(
+                "Only bills in 'Returned' status can be voided via this action."
+            )
         bill.status = Bill.Status.VOIDED
 
     elif action == "payment_requested":
         if bill.status != Bill.Status.SUBMITTED:
-            return 422, {
-                "detail": (
-                    "This action only applies to bills in 'Payment Requested' status. "
-                    f"Current status: '{bill.status}'."
-                )
-            }
+            return 422, error_body(
+                "This action only applies to bills in 'Payment Requested' status. "
+                f"Current status: '{bill.status}'."
+            )
         bill.status = Bill.Status.RETURNED
 
     elif action == "returned":
         if bill.status != Bill.Status.RETURNED:
-            return 422, {
-                "detail": (
-                    "This action only applies to bills in 'Returned' status. "
-                    f"Current status: '{bill.status}'."
-                )
-            }
+            return 422, error_body(
+                "This action only applies to bills in 'Returned' status. "
+                f"Current status: '{bill.status}'."
+            )
         if not has_invoice_file(bill):
-            return 422, {"detail": NEEDS_FILE}
+            return 422, error_body(NEEDS_FILE)
         if outstanding(bill):
-            return 422, {"detail": MISSING}
+            return 422, error_body(MISSING)
         bill.status = Bill.Status.SUBMITTED
 
     else:
-        return 422, {
-            "detail": (
-                "Invalid status value. Accepted values: "
-                "'payment_requested', 'returned', 'void'."
-            )
-        }
+        return 422, error_body(
+            "Invalid status value. Accepted values: "
+            "'payment_requested', 'returned', 'void'."
+        )
 
     # each move leaves one history row, with the status (prestaging run-through, 2026-12-23:
     # Return left none, so History never said who sent a request back)
@@ -568,10 +562,10 @@ def publish_bill_endpoint(request, bill_id: str, response: HttpResponse):
     try:
         with publishing(bill_id):
             if publish_queue.is_queued(bill_id):  # a bulk publish has it (2026-12-24)
-                return 409, {"detail": publish_queue.QUEUED_ALREADY}
+                return 409, error_body(publish_queue.QUEUED_ALREADY)
             return _publish(request, bill_id, response, recreate)
     except PublishInProgress as busy:
-        return 409, {"detail": str(busy)}
+        return 409, error_body(str(busy))
 
 
 BAD_PUBLISH_BODY = "That publish request didn't look right. Mind refreshing the page and trying again?"
@@ -599,19 +593,19 @@ def _recreate_asked(request) -> bool:
 
 def _xero_503(response: HttpResponse, detail: str):
     response["Retry-After"] = str(RETRY_AFTER_SECONDS)
-    return 503, {"detail": detail}
+    return 503, error_body(detail)
 
 
 def _publish(request, bill_id: str, response: HttpResponse, recreate: bool = False):
     check_publish_xero(request.entity_role)
     bill = _get_bill_or_404(bill_id, request.entity_id)
     if bill.status == Bill.Status.DRAFT:  # never submitted: never an invoice (the user, 2026-12-24)
-        return 409, {"detail": DRAFT_NOT_SUBMITTED}
+        return 409, error_body(DRAFT_NOT_SUBMITTED)
     # Xero optional (2026-11-10): nowhere to publish to; Settings Phase 2 (2026-11-11): still
     # matching.
     if refusal := publish_refusal(request.entity_id, bill, token=lambda: resolve_xero_access_token_for_entity(
             request.entity_id, str(request.auth_user.id))):
-        return 422, {"detail": refusal}
+        return 422, error_body(refusal)
 
     access_token = resolve_xero_access_token_for_entity(
         request.entity_id,
@@ -630,7 +624,7 @@ def _publish(request, bill_id: str, response: HttpResponse, recreate: bool = Fal
     try:
         restored = restore_bill_contact(Entity.objects.get(id=request.entity_id), bill, access_token)
     except ContactRestoreRefused as refused:
-        return 409, {"detail": str(refused)}
+        return 409, error_body(str(refused))
     except XeroUnreachable as unreachable:
         return _xero_503(response, str(unreachable))
     try:
@@ -677,7 +671,7 @@ def upload_missing_xero_files_endpoint(request, bill_id: str, response: HttpResp
         with publishing(bill_id):
             bill = upload_missing_attachments(bill_id, request.entity_id, str(request.auth_user.id))
     except PublishInProgress as busy:
-        return 409, {"detail": str(busy)}
+        return 409, error_body(str(busy))
     except XeroBusy:
         return _xero_503(response, XERO_BUSY_UPLOAD)
     except XeroUnreachable as unreachable:

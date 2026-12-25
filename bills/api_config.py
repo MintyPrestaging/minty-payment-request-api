@@ -34,7 +34,7 @@ from bills.schemas import (
     MessageOut,
 )
 from bills.services.books import ACCOUNTS_IN_XERO, live_on_xero
-from core.exceptions import PermissionDeniedError
+from core.exceptions import PermissionDeniedError, error_body
 from core.permissions import (
     check_edit_bill_settings,
     check_not_system_superuser,
@@ -217,7 +217,7 @@ def create_entity_bill_account(request, payload: EntityBillAccountXeroCreateIn):
     check_edit_bill_settings(request.entity_role)
     if live_on_xero(request.entity_id):
         # the user, 2026-11-23: live on Xero, accounts are added in Xero, and Minty follows
-        return 409, {"detail": ACCOUNTS_IN_XERO}
+        return 409, error_body(ACCOUNTS_IN_XERO)
     data = payload.dict()
     # One code per Xero account per company (uq_ebax_entity_xero_account, 2026-11-03). A code
     # added by hand has no Xero id ("") and is not covered.
@@ -225,7 +225,7 @@ def create_entity_bill_account(request, payload: EntityBillAccountXeroCreateIn):
     if xero_account_id and EntityBillAccountXero.objects.filter(
         entity_id=request.entity_id, xero_account_id=xero_account_id
     ).exists():
-        return 409, {"detail": DUPLICATE_XERO_ACCOUNT_MESSAGE}
+        return 409, error_body(DUPLICATE_XERO_ACCOUNT_MESSAGE)
     try:
         with transaction.atomic():
             account = EntityBillAccountXero.objects.create(
@@ -235,7 +235,7 @@ def create_entity_bill_account(request, payload: EntityBillAccountXeroCreateIn):
             )
     except IntegrityError:
         # Flask's chart sync stored the same Xero account since the look-up.
-        return 409, {"detail": DUPLICATE_XERO_ACCOUNT_MESSAGE}
+        return 409, error_body(DUPLICATE_XERO_ACCOUNT_MESSAGE)
     logger.info(
         "EntityBillAccountXero created id=%s entity=%s",
         account.id,
@@ -373,7 +373,7 @@ def update_entity_bill_account(
                 "EntityBillAccountXero untick refused (last ticked code) id=%s",
                 account.id,
             )
-            return 409, {"detail": LAST_TICKED_CODE_MESSAGE}
+            return 409, error_body(LAST_TICKED_CODE_MESSAGE)
 
         _apply_partial_update(account, update_data)
         account.save()
@@ -395,7 +395,7 @@ def delete_entity_bill_account(request, account_id: str):
     check_edit_bill_settings(request.entity_role)
     if live_on_xero(request.entity_id):
         # the user, 2026-11-23: live on Xero, accounts are changed in Xero, and Minty follows
-        return 409, {"detail": ACCOUNTS_IN_XERO}
+        return 409, error_body(ACCOUNTS_IN_XERO)
     try:
         account = EntityBillAccountXero.objects.get(
             id=account_id,

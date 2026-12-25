@@ -23,6 +23,10 @@ class BankslipUploadOut(Schema):
 
 
 class ErrorOut(Schema):
+    """The shared error format (``core.exceptions.error_body``, 2026-12-25); ``detail`` is the same
+    sentence, sent for one release while live's old web reads only it."""
+
+    error: str
     detail: str
 
 

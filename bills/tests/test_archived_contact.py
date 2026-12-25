@@ -14,6 +14,7 @@ import requests
 from minty_db.models import Entity, XeroContact, XeroContactSync
 
 from bills.models import Bill
+from core.exceptions import error_body
 
 ORG = "org-1"
 
@@ -67,8 +68,7 @@ def test_a_supplier_archived_in_xero_stops_the_publish_and_xero_is_not_written(
         resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert resp.status_code == 409, resp.content
-    assert resp.json() == {"detail": ARCHIVED_IN_XERO, "code": "contact_archived",
-                           "contact": {"id": str(acme.id), "name": "Acme Ltd"}}
+    assert resp.json() == error_body(ARCHIVED_IN_XERO, code="contact_archived", contact={"id": str(acme.id), "name": "Acme Ltd"})
     copy.refresh_from_db()
     assert copy.status == "ARCHIVED"
     acme.refresh_from_db()
@@ -136,8 +136,8 @@ def test_an_archived_supplier_whose_name_another_has_stops_the_publish(
         resp = _publish(api_client, auth_headers, submitted_bill)
 
     assert resp.status_code == 409, resp.content
-    assert resp.json() == {"detail": "Acme Ltd is archived and another contact has its name. "
-                                     "Merge them in Settings, then publish."}
+    assert resp.json() == error_body("Acme Ltd is archived and another contact has its name. "
+                                     "Merge them in Settings, then publish.")
     acme.refresh_from_db()
     assert acme.record_status == "archived"
 

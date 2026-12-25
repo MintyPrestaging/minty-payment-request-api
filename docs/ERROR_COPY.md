@@ -4,8 +4,17 @@ What this API sends when something fails, and why. The copy standard is shared
 across Minty, minty-payment-request-api, minty-payment-request-web and the onboarding apps; the canonical
 write-up lives in the Minty repo as `docs/features/ERROR_MESSAGE_LEAKS.md`.
 
-Everything here reaches a payer's screen: minty-payment-request-web renders `detail`
+Everything here reaches a payer's screen: minty-payment-request-web renders the sentence
 directly when it reads as a sentence.
+
+**The shared error format (2026-12-25):** every refusal answers `minty_shared.django.errors`'
+envelope, `{"error": <sentence>, "fields"?: {<field>: <sentence>}, ...extra}` - routing keys
+(`code`, `reason`, `contact`, `duplicates`) ride along. Build it with `core.exceptions.error_body`
+(handlers and `return <status>, error_body(...)` alike; the `ErrorOut` schemas declare it). **For ONE
+release `detail` repeats the sentence** (`SEND_DETAIL_TOO`, the user 2026-12-25): the release deploys
+this API minutes before the webs, and live's old Payment Request web reads only `detail`. In the
+release after, set `SEND_DETAIL_TOO = False` and drop `detail` from `ErrorOut` / `DuplicateBillsOut`.
+A bulk publish's `failed[].detail` is a field of a successful answer, not an error, and stays.
 
 ## The standard
 
@@ -24,23 +33,27 @@ not DRF** -- do not reach for DRF idioms.
 
 | Exception | Status | Body |
 |---|---|---|
-| `SchemaValidationError` (ninja's `ValidationError`) | 422 | `validation_message(exc.errors)` |
+| `SchemaValidationError` (ninja's `ValidationError`) | 422 | `validation_message(exc.errors)` + `fields` (`field_messages`), both minty-shared-py's |
 | `BillValidationError` | 422 | `str(exc)` -- authored at the raise site |
 | `PermissionDeniedError` | 403 | `str(exc)` -- authored at the raise site |
+| `Http404` | 404 | its message ("Bill not found"), else "I couldn't find that." |
+| `HttpError` (incl. ninja's 403/429) | its status | `str(exc)` |
+| `AuthenticationError` | 401 | "Unauthorized" (+ `reason: session_expired`) |
 | `Exception` | 500 | the house fallback; detail is logged |
 
 ### Why the schema handler exists
 
 Registering a handler for `Exception` does **not** shadow ninja's more specific
 built-in handlers. Without a `ValidationError` handler of our own, ninja's
-default answered with `detail: [{type, loc, msg}, ...]` -- a list, not a string
+default answered with `detail: [{type, loc, msg}, ...]` (ninja's own key) -- a list, not a string
 -- and the browser rendered it as serialised JSON. A payer submitting a bill
 with a missing field saw:
 
     {"type":"missing","loc":["body","email"],"msg":"Field required"}
 
-`validation_message` flattens that into one sentence naming the fields. Its
-behaviour is pinned by `bills/tests/test_validation_messages.py`.
+`validation_message` (minty-shared-py's `minty_shared.django.errors`, since 2026-12-25; this API's
+copy was the same) flattens that into one sentence naming the fields. Its behaviour is pinned by
+`bills/tests/test_validation_messages.py`, the envelope by `bills/tests/test_error_envelope.py`.
 
 ## When you raise
 

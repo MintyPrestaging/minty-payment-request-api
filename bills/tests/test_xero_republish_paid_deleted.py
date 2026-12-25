@@ -32,7 +32,7 @@ from bills.tests.test_xero_publish import (  # noqa: F401 - fixtures
     xero_user,
     xero_user_entity,
 )
-from core.exceptions import BillValidationError
+from core.exceptions import BillValidationError, error_body
 
 pytestmark = pytest.mark.django_db
 
@@ -290,7 +290,7 @@ def routed(monkeypatch, submitted_bill, test_user_entity):
 def test_the_route_takes_recreate_and_answers_409_with_the_code(api_client, auth_headers, submitted_bill, routed):
     resp = _route(api_client, auth_headers, submitted_bill.id, {"recreate": True})
     assert resp.status_code == 409, resp.content
-    assert resp.json() == {"detail": svc.XERO_DELETED, "code": svc.XERO_DELETED_CODE}
+    assert resp.json() == error_body(svc.XERO_DELETED, code=svc.XERO_DELETED_CODE)
     assert routed["recreate"] is True
 
     assert _route(api_client, auth_headers, submitted_bill.id).status_code == 409

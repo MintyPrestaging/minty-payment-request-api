@@ -1298,9 +1298,14 @@
             },
             "title": "Duplicates",
             "type": "array"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
           }
         },
         "required": [
+          "error",
           "detail"
         ],
         "title": "DuplicateBillsOut",
@@ -1919,13 +1924,19 @@
         "type": "object"
       },
       "ErrorOut": {
+        "description": "The shared error format (``core.exceptions.error_body``, 2026-12-25); ``detail`` is the same\nsentence, sent for one release while live's old web reads only it.",
         "properties": {
           "detail": {
             "title": "Detail",
             "type": "string"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
           }
         },
         "required": [
+          "error",
           "detail"
         ],
         "title": "ErrorOut",

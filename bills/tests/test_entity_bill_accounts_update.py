@@ -16,6 +16,7 @@ from django.test import Client
 from minty_db.models import AccountInfo, Entity, User, UserEntity
 
 from bills.models import EntityBillAccountXero, EntityFunction, EntityFunctionMap
+from core.exceptions import error_body
 
 ENTITY_ID = "b77e2f34-b1c4-4a6e-9d21-0f1e2d3c4b5a"
 
@@ -118,7 +119,7 @@ def test_unticking_the_last_ticked_code_is_refused(api, entity, auth_headers):
     resp = _put(api, auth_headers, last, {"is_active": False, "account_name": "Renamed"})
 
     assert resp.status_code == 409
-    assert json.loads(resp.content) == {"detail": "Keep at least one account code ticked."}
+    assert json.loads(resp.content) == error_body("Keep at least one account code ticked.")
     last.refresh_from_db()
     assert last.is_active is True
     assert last.account_name == "Account 600"  # nothing written
@@ -320,9 +321,9 @@ def test_live_on_xero_no_code_is_added_or_deleted_here_but_ticks_still_change(ap
         content_type="application/json",
         **auth_headers,
     )
-    assert (added.status_code, added.json()) == (409, {"detail": ACCOUNTS_IN_XERO})
+    assert (added.status_code, added.json()) == (409, error_body(ACCOUNTS_IN_XERO))
     gone = api.delete(f"/api/v1/entity-bill-accounts/{code.id}", **auth_headers)
-    assert (gone.status_code, gone.json()) == (409, {"detail": ACCOUNTS_IN_XERO})
+    assert (gone.status_code, gone.json()) == (409, error_body(ACCOUNTS_IN_XERO))
     assert sorted(
         EntityBillAccountXero.objects.filter(entity_id=entity.id, is_deleted=False).values_list(
             "account_code", flat=True

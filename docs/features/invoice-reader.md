@@ -21,7 +21,7 @@ It is built the same way as Petty Cash's receipt reader (minty-petty-cash-api's
 - `POST /api/v1/bills/extract/` (`bills/api.py::extract_invoice_endpoint`) - multipart, one
   `invoice`. Who may ask: `check_create_bill` and not a system superuser outside their own
   company (403). The file: one PDF / JPEG / PNG of at most 10 MB, judged by its bytes
-  (`invoice_reader.checked_invoice`; 422 `{"detail": sentence}`: "Attach the invoice to read
+  (`invoice_reader.checked_invoice`; 422 `{"error": sentence}`: "Attach the invoice to read
   it.", "Attach one invoice at a time.", "That file is empty. Attach the invoice again.",
   "Attach a file of 10 MB or less.", "Attach a PDF, JPEG or PNG file."). The attachment allowlist
   is wider (Word, Excel, HTML); the reader takes only what the model reads. Past those checks

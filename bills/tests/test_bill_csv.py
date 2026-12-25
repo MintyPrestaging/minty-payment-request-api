@@ -15,6 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from minty_db.models import Entity, UserEntity
 
 from bills.models import Bill, BillLine, Payment
+from core.exceptions import error_body
 
 pytestmark = pytest.mark.django_db
 
@@ -82,8 +83,8 @@ def test_another_companys_bill_is_refused_whole(api_client, auth_headers, bills,
     for ids in ([str(bills["paid"].id), str(other.id)], ["not-a-uuid"], [str(uuid.uuid4())]):
         resp = _post(api_client, auth_headers, ids=ids)
         assert resp.status_code == 404, ids
-        assert resp.json() == {"detail": "One of the bills isn't in this entity any more. "
-                                         "Refresh the list and try again."}
+        assert resp.json() == error_body("One of the bills isn't in this entity any more. "
+                                         "Refresh the list and try again.")
 
 
 @pytest.mark.parametrize("body, message", [
@@ -93,7 +94,7 @@ def test_another_companys_bill_is_refused_whole(api_client, auth_headers, bills,
 ])
 def test_a_bad_request_is_refused(api_client, auth_headers, bills, body, message):
     resp = _post(api_client, auth_headers, **body)
-    assert resp.status_code == 422 and resp.json() == {"detail": message}
+    assert resp.status_code == 422 and resp.json() == error_body(message)
 
 
 def test_the_queries_do_not_grow_with_the_bills(api_client, auth_headers, bills, test_entity):
