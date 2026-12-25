@@ -193,7 +193,10 @@ about 125:
 - the new invoices go 50 at a time (`BATCH_SIZE`) in one `PUT /Invoices?summarizeErrors=false` with
   one `Idempotency-Key`: Xero answers 200 with each invoice made or refused
   (`StatusAttributeString`/`ValidationErrors`), matched to its bill by invoice number (else by
-  order). Each bill keeps its own sync row and payload row, as a single publish writes them; a
+  order). Each bill keeps its own sync row and payload row, as a single publish writes them (its
+  `request_headers` name the organisation, `Xero-Tenant-Id`, so after a move to another organisation
+  the bill reads as not in Xero and a Republish creates it fresh - TESTING 2026-12-25; bulk rows written
+  before that have no organisation and count as the current one); a
   refused one reads `Publish failed: <Xero's words>` in its history. A whole batch refused (429 after
   the waits, another status, no answer) refuses each of its bills with that reason;
 - **never twice:** a bill whose last create got no answer from Xero (no status or 5xx) is looked for

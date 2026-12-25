@@ -336,3 +336,42 @@ def test_the_endpoint_refuses_bad_ids_and_too_many(api_client, auth_headers, tes
                            data=json.dumps({"bill_ids": [str(uuid.uuid4()) for _ in range(201)]}),
                            content_type="application/json", **auth_headers)
     assert bad.status_code == 422 and many.status_code == 422
+
+
+@pytest.mark.django_db
+def test_a_bulk_published_bill_records_its_xero_organisation(xero, files_later, xero_entity, xero_user,
+                                                             xero_user_entity):
+    """TESTING 2026-12-25: bulk publish stored only the Idempotency-Key, so a bill published in bulk read
+    as in whatever organisation the company had later. Created and adopted rows both name the org."""
+    bills = _bills(xero_entity, xero_user, 2)
+    xero.held["MB-001"] = {"InvoiceNumber": "MB-001", "InvoiceID": "inv-made", "Type": "ACCPAY",
+                           "Status": "AUTHORISED", "Contact": {"ContactID": "con-1"}, "Total": 100,
+                           "AmountDue": 100, "AmountPaid": 0, "CurrencyCode": "HKD", "LineItems": []}
+    xero.put_answer = requests.ConnectionError("connection reset")
+    _publish(bills, xero_entity)  # MB-001 becomes "may be in Xero"
+    xero.put_answer = None
+    result = _publish(bills, xero_entity)
+    assert result["failed"] == []
+
+    for bill in bills:
+        sync = XeroBillSync.objects.get(bill=bill, sync_status=XeroBillSync.SyncStatus.SUCCESS)
+        assert sync.payload.request_headers["Xero-Tenant-Id"] == str(xero_entity.xero_org_id)
+        assert svc._sync_org(sync) == str(xero_entity.xero_org_id)
+
+
+@pytest.mark.django_db
+def test_after_a_move_to_another_organisation_a_bulk_published_bill_is_not_in_xero(
+        xero, files_later, xero_entity, xero_user, xero_user_entity):
+    """The republish path: after the company moves to another Xero organisation, a bill published in bulk
+    under the old one is not in Xero (no false 409 'deleted in Xero'); its sync is the other org's."""
+    (bill,) = _bills(xero_entity, xero_user, 1)
+    _publish([bill], xero_entity)
+    old_org = str(xero_entity.xero_org_id)
+    assert svc.bills_in_xero(xero_entity.id, [bill.id]) == {str(bill.id)}
+
+    new_org = "00000000-0000-4000-8000-0000000000aa"
+    type(xero_entity).objects.filter(id=xero_entity.id).update(xero_org_id=new_org)
+
+    assert svc.bills_in_xero(xero_entity.id, [bill.id]) == set()
+    mine, foreign = svc._select_successful_sync(str(bill.id), new_org)
+    assert mine is None and foreign is not None and svc._sync_org(foreign) == old_org

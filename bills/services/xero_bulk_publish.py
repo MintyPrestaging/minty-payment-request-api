@@ -276,7 +276,7 @@ def _create_batch(bills: list[Bill], entity: Entity, user_id: str, access_token:
             inv = adopt[str(bill.id)]
             payload = svc._build_xero_invoice_payload(bill, entity, lock_dates)
             sync = svc._create_sync_record(bill, user_id, str(uuid.uuid4()))
-            _record(sync, 200, inv, payload, {"Invoices": [inv], "adopted": True}, {})
+            _record(sync, org, 200, inv, payload, {"Invoices": [inv], "adopted": True}, {})
             _published(bill, sync, user_id, f"Published to Xero. Invoice #{sync.response_invoice_number} "
                                             "(found in Xero: the last try's answer was lost)")
             logger.info("bulk publish: bill %s adopted Xero's invoice %s", bill.id, sync.response_invoice_id)
@@ -307,7 +307,7 @@ def _create_batch(bills: list[Bill], entity: Entity, user_id: str, access_token:
     if resp.status_code not in (200, 201):
         error = svc._refusal_text(resp.status_code, answer, resp.text)
         for bill, sync, payload in zip(bills, syncs, payloads, strict=True):
-            _record(sync, resp.status_code, None, payload, answer, dict(resp.headers or {}), error=error)
+            _record(sync, org, resp.status_code, None, payload, answer, dict(resp.headers or {}), error=error)
             _refused(bill, sync, user_id)
             failed.append(_busy(bill.id) if resp.status_code == 429 else
                           _failure(bill.id, svc._refused(bill, entity, access_token, "Xero rejected the invoice",
@@ -322,7 +322,7 @@ def _create_batch(bills: list[Bill], entity: Entity, user_id: str, access_token:
         if inv is None and len(returned) == len(bills):
             inv = returned[n]  # Xero answers in the order sent
         if inv is None:
-            _record(sync, None, None, payload, answer, dict(resp.headers or {}), error=NOT_CONFIRMED)
+            _record(sync, org, None, None, payload, answer, dict(resp.headers or {}), error=NOT_CONFIRMED)
             _refused(bill, sync, user_id)
             failed.append(_failure(bill.id, NOT_CONFIRMED, 503))
             continue
@@ -330,12 +330,12 @@ def _create_batch(bills: list[Bill], entity: Entity, user_id: str, access_token:
         if (inv.get("HasErrors") or str(inv.get("StatusAttributeString", "")).upper() == "ERROR"
                 or not inv.get("InvoiceID") or inv.get("InvoiceID") == _NO_ID):
             error = "; ".join(e for e in errors if e) or "Xero refused this invoice."
-            _record(sync, resp.status_code, None, payload, {"Invoices": [inv]}, dict(resp.headers or {}), error=error)
+            _record(sync, org, resp.status_code, None, payload, {"Invoices": [inv]}, dict(resp.headers or {}), error=error)
             _refused(bill, sync, user_id)
             failed.append(_failure(bill.id, svc._refused(bill, entity, access_token, "Xero rejected the invoice",
                                                          error)))
             continue
-        _record(sync, resp.status_code, inv, payload,
+        _record(sync, org, resp.status_code, inv, payload,
                 {"Invoices": [inv], "ProviderName": answer.get("ProviderName", ""),
                  "DateTimeUTC": answer.get("DateTimeUTC", "")}, dict(resp.headers or {}))
         _published(bill, sync, user_id, f"Published to Xero. Invoice #{sync.response_invoice_number}")
@@ -344,8 +344,9 @@ def _create_batch(bills: list[Bill], entity: Entity, user_id: str, access_token:
     return done, failed
 
 
-def _record(sync, status, inv, payload, response_json, response_headers, *, error: str = "") -> None:
-    """Xero's answer for one bill on its own sync row, as a single publish keeps it."""
+def _record(sync, org, status, inv, payload, response_json, response_headers, *, error: str = "") -> None:
+    """Xero's answer for one bill on its own sync row, as a single publish keeps it - with the
+    organisation it went to (``Xero-Tenant-Id``, which ``_sync_org`` reads; TESTING 2026-12-25)."""
     sync.http_status_code = status
     sync.responded_at = datetime.now(UTC)
     if inv is not None:
@@ -356,7 +357,8 @@ def _record(sync, status, inv, payload, response_json, response_headers, *, erro
         sync.error_message = error[:1000]
     sync.save()
     XeroBillSyncPayload.objects.create(xero_bill_sync=sync, request_json=payload, response_json=response_json,
-                                       request_headers={"Idempotency-Key": sync.idempotency_key},
+                                       request_headers={"Xero-Tenant-Id": str(org),
+                                                        "Idempotency-Key": sync.idempotency_key},
                                        response_headers=response_headers)
 
 
