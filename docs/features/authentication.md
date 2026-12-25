@@ -16,7 +16,7 @@ a hash prefix of the key, never the key). The claims Minty puts in
 
 **The sign-in behind it (Phase 9, owner's S1-S2, 2026-11-19).** After the user is loaded,
 `minty_shared.tokens.session_alive(sid, ACCOUNTS_API_URL, SECRET_KEY)` asks minty-accounts-api
-(`POST /api/internal/session/touch`, at most once a minute per `sid` per process) whether the
+(`POST /api/internal/session/touch`, at most once a minute per `sid` per process (minty-shared-py v0.45, the user 2026-12-25: a remembered "alive" is also checked against the sign-in's `django_session` row on every call - `minty_shared.django.sessions.still_open` - so a sign-out ends the token at once, not up to a minute later)) whether the
 Minty sign-in still lives - the ask keeps it alive, so every call here is activity. Signed out
 of Minty, or 60 minutes without activity: 401, and the web hands the person over again on the
 same page. A token with no `sid` (minted before Phase 9) passes until it expires; accounts-api

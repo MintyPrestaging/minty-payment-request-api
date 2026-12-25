@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError
 from minty_db.enums import EntityRole, SystemRole
 from minty_db.models import Entity, User, UserEntity
 from minty_shared import logctx, tokens
+from minty_shared.django import sessions as session_rows
 from ninja.security import HttpBearer
 
 from core import entitlements
@@ -115,7 +116,7 @@ class BearerAuth(HttpBearer):
             # Ended - whether the token is still valid or has run out too (below) - the 401 says
             # so (``reason: session_expired``, owner 2026-11-19), and the web shows "Your session
             # has expired" instead of handing the person over quietly.
-            if not tokens.session_alive(payload.get("sid"), settings.ACCOUNTS_API_URL, key):
+            if not tokens.session_alive(payload.get("sid"), settings.ACCOUNTS_API_URL, key, still_open=session_rows.still_open):
                 logger.info("Auth rejected: the token's sign-in has ended")
                 tokens.mark_session_ended(request)
                 return None
@@ -246,7 +247,8 @@ class BearerAuth(HttpBearer):
             return user
         except jwt.ExpiredSignatureError:
             logger.warning("Auth rejected: token expired")
-            if tokens.session_ended(token, settings.ACCOUNTS_API_URL, settings.SECRET_KEY):
+            if tokens.session_ended(token, settings.ACCOUNTS_API_URL, settings.SECRET_KEY,
+                                    still_open=session_rows.still_open):
                 tokens.mark_session_ended(request)
             return None
         except (jwt.DecodeError, jwt.InvalidTokenError) as exc:

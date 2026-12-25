@@ -53,6 +53,17 @@ def test_the_8_hour_refresh_is_gone(client, member):
     assert resp.status_code == 404
 
 
+def test_a_sign_out_ends_the_token_at_once(client, member, hub_sessions):
+    """The user, 2026-12-25 (minty-shared-py v0.45): the gate remembers "alive" for a minute, but
+    the sign-in's row is read on every call, so a sign-out ends the token at once."""
+    user, entity = member
+    assert _get(client, _token(user.id, entity.id, sid="s1"), entity.id).status_code == 200
+    hub_sessions.end("s1")  # signed out: the row is gone
+    resp = _get(client, _token(user.id, entity.id, sid="s1"), entity.id)
+    assert resp.status_code == 401 and resp.json()["reason"] == "session_expired"
+    assert hub_sessions.calls == ["s1"]
+
+
 def test_a_token_whose_sign_in_has_ended_is_401(client, member, hub_sessions):
     user, entity = member
     hub_sessions.end("gone")
