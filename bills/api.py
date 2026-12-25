@@ -563,6 +563,8 @@ def publish_bill_endpoint(request, bill_id: str, response: HttpResponse):
     (``core/exceptions.py``)."""
     check_not_system_superuser(request, "publish bills")
     recreate = _recreate_asked(request)
+    check_publish_xero(request.entity_role)
+    _get_bill_or_404(bill_id, request.entity_id)  # a malformed id is a 404 before the queue's lookup
     try:
         with publishing(bill_id):
             if publish_queue.is_queued(bill_id):  # a bulk publish has it (2026-12-24)
