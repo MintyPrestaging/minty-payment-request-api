@@ -1,11 +1,12 @@
 from django.http import JsonResponse
 from django.urls import path
+from minty_shared.django.errors import NOT_FOUND
 from minty_shared.django.ui_events import note_errors_of
 from ninja import NinjaAPI
 
 from core.api_session import session_router
 from core.auth import BearerAuth
-from core.exceptions import register_exception_handlers
+from core.exceptions import error_body, register_exception_handlers
 
 api = NinjaAPI(
     title="Minty Billing API",
@@ -74,3 +75,12 @@ urlpatterns = [
     path("healthz", healthz, name="healthz"),
     path("api/v1/", api.urls),
 ]
+
+
+def _not_found(request, exception=None):
+    """A path no route matches is the error format, never Django's HTML page (TESTING, 2026-12-25:
+    ``GET /bills/<id>/`` with a trailing slash); Petty Cash answers the same."""
+    return JsonResponse(error_body(NOT_FOUND), status=404)
+
+
+handler404 = _not_found
