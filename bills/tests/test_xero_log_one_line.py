@@ -31,3 +31,15 @@ def test_a_refused_contact_search_logs_xeros_answer_on_one_line(monkeypatch, cap
     logged = [r.getMessage() for r in caplog.records if "Xero contact search returned" in r.getMessage()]
     assert logged and "\n" not in logged[0] and "\r" not in logged[0]
     assert '"Title": "BadRequest"' in logged[0]
+
+
+def test_a_refusal_with_two_lines_is_logged_on_one():
+    """TESTING 2026-12-29: "Validation error: ..." split at the refusal's own line break (the archived
+    account's sentence, then "Please update account code to publish.") - the log line is one line, the
+    answer keeps both lines."""
+    from core.exceptions import log_line
+
+    assert log_line("Rent (469) is archived in Xero.\nPlease update account code to publish.") == (
+        "Rent (469) is archived in Xero. / Please update account code to publish.")
+    assert log_line("one\r\n\r\ntwo") == "one / two"
+    assert log_line("plain") == "plain"

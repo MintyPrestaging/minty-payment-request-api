@@ -1613,7 +1613,7 @@ def test_xero_refusing_the_currency_says_what_to_change(authorised_bill, xero_en
 # refusal is Minty's sentence (the user's wording, 2026-12-11).
 
 _REFUSED_461 = "Account code '461' has been archived, or has been deleted. Each line item must reference a valid account."
-_A3_461 = "461 - Printing & Stationery account code does not exist.\nPlease update account code to publish."
+_A3_461 = "Printing & Stationery (461) is archived in Xero.\nPlease update account code to publish."
 
 
 def _xero_refuses(message=_REFUSED_461):

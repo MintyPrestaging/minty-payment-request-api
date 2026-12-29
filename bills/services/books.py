@@ -26,8 +26,9 @@ HOLDING_MATCHES = ("first", "new_accounts", "new_org")
 STALE_ACCOUNT = ("{name} ({code}) isn't matched to your Xero organisation. Match it in Settings, under "
                  "Integration, then publish again.")
 #: An account Xero archived or removed (A3, 2026-11-19), one line each, then ``UPDATE_CODE`` once on the next
-#: line (the user's wording, 2026-12-11; replaces A3's "is archived in Xero. Please check it...").
-ARCHIVED_ACCOUNT = "{code} - {name} account code does not exist."
+#: line (the user's wording, 2026-12-11). "is archived in Xero", as Petty Cash says it (the user,
+#: 2026-12-29: "use 'is archived in Xero' in both"; it read "account code does not exist").
+ARCHIVED_ACCOUNT = "{name} ({code}) is archived in Xero."
 UPDATE_CODE = "Please update account code to publish."
 #: Asking Xero about an archived account holds the Publish click: short.
 ACCOUNT_TIMEOUT = (5, 15)

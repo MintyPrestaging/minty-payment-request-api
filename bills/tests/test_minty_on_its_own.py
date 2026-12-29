@@ -239,7 +239,7 @@ def test_a_line_on_an_account_archived_in_xero_is_refused_by_name(api_client, au
 
     resp = _publish(api_client, auth_headers, submitted_bill)
 
-    assert (resp.status_code, resp.json()) == (422, error_body("469 - Rent account code does not exist.\n"
+    assert (resp.status_code, resp.json()) == (422, error_body("Rent (469) is archived in Xero.\n"
                                                                "Please update account code to publish."))
 
 
@@ -269,7 +269,7 @@ def test_an_account_xero_still_archives_is_asked_about_and_refused(test_entity, 
     answer = _Answer(200, {"Accounts": [{"AccountID": "g-469", "Status": "ARCHIVED"}]})
     with patch("bills.services.books.requests.get", return_value=answer) as asked:
         refusal = books.publish_refusal(test_entity.id, draft_bill, token=lambda: "tok")
-    assert refusal == "469 - Rent account code does not exist.\nPlease update account code to publish."
+    assert refusal == "Rent (469) is archived in Xero.\nPlease update account code to publish."
     assert asked.call_args.args[0].endswith("/Accounts/g-469")
     assert asked.call_args.kwargs["headers"]["Xero-Tenant-Id"] == "org-1"
 
@@ -296,14 +296,14 @@ def test_an_archived_account_keeps_the_stored_answer_when_xero_cannot_be_asked(t
 
     _archived_rent(test_entity, draft_bill)
     with patch("bills.services.books.requests.get", side_effect=requests.ConnectionError("down")):
-        assert "account code does not exist" in books.publish_refusal(test_entity.id, draft_bill, token=lambda: "tok")
+        assert "is archived in Xero" in books.publish_refusal(test_entity.id, draft_bill, token=lambda: "tok")
 
     from core.exceptions import BillValidationError
 
     def no_token():
         raise BillValidationError("This entity is disconnected from Xero. Reconnect Xero to publish.")
 
-    assert "account code does not exist" in books.publish_refusal(test_entity.id, draft_bill, token=no_token)
+    assert "is archived in Xero" in books.publish_refusal(test_entity.id, draft_bill, token=no_token)
 
 
 @pytest.mark.django_db
@@ -352,4 +352,4 @@ def test_a_line_saved_by_code_after_its_account_left_xero_is_held_too(test_entit
     answer = _Answer(200, {"Accounts": [{"AccountID": "g-469", "Status": "ARCHIVED"}]})
     with patch("bills.services.books.requests.get", return_value=answer):
         refusal = books.publish_refusal(test_entity.id, draft_bill, token=lambda: "tok")
-    assert refusal and refusal.startswith("469 - Rent account code does not exist.")
+    assert refusal and refusal.startswith("Rent (469) is archived in Xero.")

@@ -13,6 +13,12 @@ logger = logging.getLogger("minty-api")
 HOUSE_FALLBACK = "Something went wrong on my end. Mind trying again?"
 
 
+def log_line(message: str) -> str:
+    """A refusal's sentence for the one log line: its lines joined by " / " (TESTING 2026-12-29: the
+    archived account's two lines split "Validation error: ..." in two). The answer keeps its lines."""
+    return " / ".join(part.strip() for part in str(message).splitlines() if part.strip())
+
+
 class BillValidationError(Exception):
     pass
 
@@ -120,12 +126,12 @@ def register_exception_handlers(api):
 
     @api.exception_handler(BillValidationError)
     def on_validation(request, exc):
-        logger.warning("Validation error: %s", str(exc))
+        logger.warning("Validation error: %s", log_line(str(exc)))
         return api.create_response(request, error_body(str(exc)), status=422)
 
     @api.exception_handler(PermissionDeniedError)
     def on_permission_denied(request, exc):
-        logger.warning("Permission denied: %s", str(exc))
+        logger.warning("Permission denied: %s", log_line(str(exc)))
         return api.create_response(request, error_body(str(exc)), status=403)
 
     @api.exception_handler(Http404)

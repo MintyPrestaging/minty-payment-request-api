@@ -88,7 +88,8 @@ and `XERO_CURRENCY` for a refusal Xero itself gives (`_rejected`). Xero refusing
 ("Account code '461' has been archived, or has been deleted") answers Minty's own sentence for each
 account Minty holds with that code (`_refused` -> `books.refused_accounts`, 2026-12-11) - the same
 one the pre-publish check gives (`ARCHIVED_ACCOUNT` per account, then `UPDATE_CODE` on the next
-line, the user's wording 2026-12-11): "461 - Printing & Stationery account code does not exist.
+line, the user's wording 2026-12-11; "is archived in Xero" as Petty Cash says it since 2026-12-29, the
+user: "use 'is archived in Xero' in both"): "Printing & Stationery (461) is archived in Xero.
 <new line> Please update account code to publish."; every
 other refusal keeps "Xero rejected the invoice: <Xero's words>".
 
