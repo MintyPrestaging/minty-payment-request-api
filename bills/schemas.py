@@ -393,9 +393,10 @@ class PaymentListResponse(Schema):
 
 
 class BankSlipsIn(Schema):
-    """``POST /bills/bank-slips/``: the bills on the list's screen (1 to 100)."""
+    """``POST /bills/bank-slips/``: the bills on the list's screen (1 to 100). A missing ``ids`` is
+    none, so it gets the route's own sentence (TESTING 2026-12-29)."""
 
-    ids: list[str]
+    ids: list[str] = []
 
 
 class BankSlipPaymentOut(PaymentListOut):

@@ -220,9 +220,10 @@
         "type": "object"
       },
       "BankSlipsIn": {
-        "description": "``POST /bills/bank-slips/``: the bills on the list's screen (1 to 100).",
+        "description": "``POST /bills/bank-slips/``: the bills on the list's screen (1 to 100). A missing ``ids`` is\nnone, so it gets the route's own sentence (TESTING 2026-12-29).",
         "properties": {
           "ids": {
+            "default": [],
             "items": {
               "type": "string"
             },
@@ -230,9 +231,6 @@
             "type": "array"
           }
         },
-        "required": [
-          "ids"
-        ],
         "title": "BankSlipsIn",
         "type": "object"
       },

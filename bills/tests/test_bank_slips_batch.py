@@ -114,6 +114,13 @@ def test_a_bad_list_is_refused(api_client, auth_headers, test_user_entity, ids, 
     assert resp.status_code == 422 and resp.json()["error"] == error_body(message)["error"]
 
 
+def test_a_body_with_no_ids_is_refused_with_the_routes_sentence(api_client, auth_headers, test_user_entity):
+    """TESTING 2026-12-29: ``{}`` got the schema's generic sentence, not the route's."""
+    resp = api_client.post(URL, data="{}", content_type="application/json", **auth_headers)
+
+    assert resp.status_code == 422 and resp.json()["error"] == "Choose at least one payment request."
+
+
 def test_the_queries_do_not_grow_with_the_bills(api_client, auth_headers, test_user, test_user_entity, test_entity):
     def count(ids):
         with CaptureQueriesContext(connection) as seen:
