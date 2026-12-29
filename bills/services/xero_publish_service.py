@@ -42,7 +42,7 @@ from bills.services.attachment_service import _get_s3_client
 from bills.services.audit_service import log_audit
 from bills.services.contact_service import xero_org_scope
 from bills.services.expected_files import MISSING, is_missing
-from bills.services.xero_http import XERO_BUSY, XeroBusy, send
+from bills.services.xero_http import XERO_BUSY, XeroBusy, one_line, send
 from bills.services.xero_token_service import resolve_xero_access_token_for_entity
 from core.entity_currency import require_entity_currency_code
 from core.exceptions import BillValidationError
@@ -933,7 +933,7 @@ def _read_organisation(access_token: str, xero_org_id: str) -> dict | None:
         if resp.status_code != 200:
             logger.error(
                 "organisation: Xero Organisation returned %s org=%s body=%s",
-                resp.status_code, xero_org_id, (resp.text or "")[:300],
+                resp.status_code, xero_org_id, one_line(resp.text, 300),
             )
             return None
         orgs = (resp.json() or {}).get("Organisations", [])
@@ -1560,7 +1560,7 @@ def _get_xero_files_for_invoice(
             return []
         logger.warning(
             "Xero files list failed invoice=%s status=%s body=%s",
-            invoice_id, resp.status_code, resp.text[:300],
+            invoice_id, resp.status_code, one_line(resp.text, 300),
         )
         return []
     except requests.RequestException as exc:
@@ -1599,7 +1599,7 @@ def _attach_to_new_invoice(
         raise XeroBusy
     if resp.status_code not in (200, 201):
         logger.warning("Xero attachment: one call refused filename=%s status=%s body=%s; the Files API next",
-                       filename, resp.status_code, (resp.text or "")[:300])
+                       filename, resp.status_code, one_line(resp.text, 300))
         return None
     try:
         attachments = (resp.json() or {}).get("Attachments") or []
@@ -1668,7 +1668,7 @@ def _delete_xero_file(access_token: str, xero_org_id: str, file_id: str) -> None
         else:
             logger.warning(
                 "Xero file delete failed file_id=%s status=%s body=%s",
-                file_id, resp.status_code, resp.text[:500],
+                file_id, resp.status_code, one_line(resp.text, 500),
             )
     except requests.RequestException as exc:
         logger.error("Xero file delete request failed file_id=%s: %s", file_id, exc)
@@ -1706,12 +1706,12 @@ def _upload_file_to_xero_files_api(
                 return file_id
             logger.warning(
                 "Xero file upload succeeded but no FileId returned filename=%s body=%s",
-                filename, resp.text[:500],
+                filename, one_line(resp.text, 500),
             )
             return None
         logger.warning(
             "Xero file upload failed filename=%s status=%s body=%s",
-            filename, resp.status_code, resp.text[:500],
+            filename, resp.status_code, one_line(resp.text, 500),
         )
         if resp.status_code == 429:
             raise XeroBusy
@@ -1750,7 +1750,7 @@ def _associate_file_to_xero_invoice(
             return True
         logger.warning(
             "Xero file association failed file_id=%s invoice_id=%s status=%s body=%s",
-            file_id, invoice_id, resp.status_code, resp.text[:500],
+            file_id, invoice_id, resp.status_code, one_line(resp.text, 500),
         )
         if resp.status_code == 429:
             raise XeroBusy

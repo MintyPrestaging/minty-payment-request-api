@@ -29,6 +29,7 @@ from minty_db.enums import EntityStatus
 from minty_db.models import Entity, UserToken
 from minty_shared import tokens
 
+from bills.services.xero_http import one_line
 from core.exceptions import BillValidationError
 
 logger = logging.getLogger("minty-api")
@@ -180,7 +181,7 @@ def _request_token_from_flask(entity_id: str) -> str | None:
         "Xero token service error for entity %s: %s %s",
         entity_id,
         resp.status_code,
-        (resp.text or "")[:200],
+        one_line(resp.text, 200),
     )
     return None
 

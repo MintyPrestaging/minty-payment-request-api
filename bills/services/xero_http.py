@@ -27,6 +27,12 @@ class XeroBusy(Exception):
         self.file_id = file_id
 
 
+def one_line(text: str | None, limit: int) -> str:
+    """Xero's answer for a log line: its whitespace (Xero pretty-prints its JSON) made single spaces,
+    cut at ``limit`` - one line a record (2026-12-29, as Petty Cash: one refusal took about 20)."""
+    return " ".join((text or "").split())[:limit]
+
+
 def send(verb: str, url: str, **kwargs) -> requests.Response:
     """``requests.<verb>(url, **kwargs)`` in the organisation's shared Xero budget, with Xero's rate
     limit waited out where allowed. Raises ``requests.RequestException`` when Xero can't be

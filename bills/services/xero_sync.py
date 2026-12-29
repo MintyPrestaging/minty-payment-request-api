@@ -24,6 +24,8 @@ from django.core.cache import cache
 from minty_shared import logctx, tokens
 from minty_shared.django.ui_events import record_job_error
 
+from bills.services.xero_http import one_line
+
 logger = logging.getLogger("minty-api")
 
 SCOPE = "xero-sync"
@@ -51,7 +53,7 @@ def run_sync(entity_id: str) -> dict | None:
         logger.info("Xero sync: reconnect required entity=%s", entity_id)
         return None
     if resp.status_code != 200:
-        logger.error("Xero sync HTTP %s entity=%s body=%s", resp.status_code, entity_id, (resp.text or "")[:300])
+        logger.error("Xero sync HTTP %s entity=%s body=%s", resp.status_code, entity_id, one_line(resp.text, 300))
         return None
     try:
         body = resp.json()

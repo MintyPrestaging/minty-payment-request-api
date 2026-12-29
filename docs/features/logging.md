@@ -8,6 +8,8 @@ defined once in [`minty-shared-py`](https://github.com/minty-live/minty-shared-p
 2026-10-22T08:42:15.123Z INFO [trace=a1b2c3d4] [user=<uuid>|entity=<uuid>|step=xero.publish_bill] message
 ```
 
+An answer from Xero (or accounts-api) quoted in a line is flattened to one line first (`bills/services/xero_http.py` `one_line`: whitespace made single spaces, then cut; 2026-12-29, as Petty Cash - Xero pretty-prints its JSON, and one refusal took about 20 lines).
+
 `-` stands for anything not known. `config/settings.py` builds the `LOGGING` dict with
 `logging_config`:
 

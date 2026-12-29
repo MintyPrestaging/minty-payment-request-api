@@ -28,7 +28,7 @@ from minty_db.models import Entity, XeroContact, XeroContactSync
 from minty_shared import names
 
 from bills.services.books import minty_on_its_own
-from bills.services.xero_http import XERO_BUSY, send
+from bills.services.xero_http import XERO_BUSY, one_line, send
 from bills.services.xero_token_service import resolve_xero_access_token_for_entity
 from core.exceptions import BillValidationError
 
@@ -67,7 +67,7 @@ def _fetch_contacts_from_xero(access_token: str, xero_org_id: str) -> list[dict]
             logger.warning(
                 "Xero contacts API returned %s: %s",
                 resp.status_code,
-                (resp.text or "")[:500],
+                one_line(resp.text, 500),
             )
             break
 
@@ -390,7 +390,7 @@ def _search_xero(xero_org_id: str, access_token: str, name: str, held: set) -> l
         logger.warning("Xero contact search failed: %s", exc)
         raise BillValidationError("Could not reach Xero to look for the contact. Try again.") from exc
     if resp.status_code != 200:
-        logger.warning("Xero contact search returned %s: %s", resp.status_code, (resp.text or "")[:500])
+        logger.warning("Xero contact search returned %s: %s", resp.status_code, one_line(resp.text, 500))
         raise BillValidationError(_xero_refusal(resp))
     try:
         contacts = (resp.json() or {}).get("Contacts") or []
@@ -474,7 +474,7 @@ def xero_contact_for(
         logger.warning("Xero create contact request failed: %s", exc)
         raise BillValidationError("Could not reach Xero to create the contact. Try again.") from exc
     if resp.status_code != 200:
-        logger.warning("Xero create contact returned %s: %s", resp.status_code, (resp.text or "")[:500])
+        logger.warning("Xero create contact returned %s: %s", resp.status_code, one_line(resp.text, 500))
         raise BillValidationError(_xero_refusal(resp))
     try:
         payload = resp.json()
