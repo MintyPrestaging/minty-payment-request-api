@@ -13,6 +13,7 @@ bank-slip half of `bills/services/xero_publish_service.py`.
 `PUT …/payments/{id}` and `DELETE …/payments/{id}` (elevated) edit or remove one;
 `GET …/payments` lists the supplier's payments across all their bills;
 `GET …/payments/{id}` one.
+`POST /api/bills/bank-slips/` `{ids}` (2026-12-29; TESTING: the list read payments once per row, then each payment's files) is the list's Bank Slip column in one read: each named bill of this company with its OWN payments, newest first, and each payment's files (`bills`: `[{bill_id, payments: [... the payments list's fields, attachments]}]`). An id that is not one of this company's bills is left out; an empty list, a malformed id or more than 100 ids is 422. Anyone who may list the bills may read it; a fixed number of queries however many bills (`test_bank_slips_batch.py`).
 
 Rules:
 - **A payment is money paid**: a new one with an amount of 0 or less (or none) is refused,

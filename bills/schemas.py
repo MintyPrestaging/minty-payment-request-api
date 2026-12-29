@@ -392,6 +392,27 @@ class PaymentListResponse(Schema):
     payments: list[PaymentListOut]
 
 
+class BankSlipsIn(Schema):
+    """``POST /bills/bank-slips/``: the bills on the list's screen (1 to 100)."""
+
+    ids: list[str]
+
+
+class BankSlipPaymentOut(PaymentListOut):
+    """A bill's payment as the payments list gives it, with its files."""
+
+    attachments: list[PaymentAttachmentOut]
+
+
+class BankSlipBillOut(Schema):
+    bill_id: IdStr
+    payments: list[BankSlipPaymentOut]
+
+
+class BankSlipsOut(Schema):
+    bills: list[BankSlipBillOut]
+
+
 class PaymentFilterQuery(Schema):
     payment_status: str | None = None
     date_from: str | None = None

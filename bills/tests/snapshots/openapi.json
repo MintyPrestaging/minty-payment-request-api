@@ -105,6 +105,153 @@
         "title": "AuditOut",
         "type": "object"
       },
+      "BankSlipBillOut": {
+        "properties": {
+          "bill_id": {
+            "title": "Bill Id",
+            "type": "string"
+          },
+          "payments": {
+            "items": {
+              "$ref": "#/components/schemas/BankSlipPaymentOut"
+            },
+            "title": "Payments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bill_id",
+          "payments"
+        ],
+        "title": "BankSlipBillOut",
+        "type": "object"
+      },
+      "BankSlipPaymentOut": {
+        "description": "A bill's payment as the payments list gives it, with its files.",
+        "properties": {
+          "amount": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/PaymentAttachmentOut"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "bill_id": {
+            "title": "Bill Id",
+            "type": "string"
+          },
+          "bill_reference": {
+            "default": "",
+            "title": "Bill Reference",
+            "type": "string"
+          },
+          "bill_status": {
+            "default": "",
+            "title": "Bill Status",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "created_by_name": {
+            "default": "",
+            "title": "Created By Name",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "payment_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Date"
+          },
+          "payment_method": {
+            "title": "Payment Method",
+            "type": "string"
+          },
+          "payment_status": {
+            "title": "Payment Status",
+            "type": "string"
+          },
+          "reference_no": {
+            "title": "Reference No",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "bill_id",
+          "payment_date",
+          "amount",
+          "payment_method",
+          "payment_status",
+          "reference_no",
+          "created_at",
+          "attachments"
+        ],
+        "title": "BankSlipPaymentOut",
+        "type": "object"
+      },
+      "BankSlipsIn": {
+        "description": "``POST /bills/bank-slips/``: the bills on the list's screen (1 to 100).",
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "BankSlipsIn",
+        "type": "object"
+      },
+      "BankSlipsOut": {
+        "properties": {
+          "bills": {
+            "items": {
+              "$ref": "#/components/schemas/BankSlipBillOut"
+            },
+            "title": "Bills",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bills"
+        ],
+        "title": "BankSlipsOut",
+        "type": "object"
+      },
       "BankslipUploadIn": {
         "properties": {
           "bill_id": {
@@ -4031,6 +4178,54 @@
         "summary": "The company's payment requests whose attachments didn't all upload",
         "tags": [
           "Bills"
+        ]
+      }
+    },
+    "/api/v1/bills/bank-slips/": {
+      "post": {
+        "description": "One read for the list's Bank Slip column (TESTING 2026-12-29: it asked\n``GET /bills/<id>/payments`` per row, then each payment's files). Each named bill of this\ncompany with its OWN payments, newest first (the payments list's order), and each payment's\nfiles; an id that is not one of this company's bills is left out. Anyone who may list the\nbills may read it. A fixed number of queries, however many bills.",
+        "operationId": "bills_api_payments_list_bank_slips",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BankSlipsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BankSlipsOut"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "The bank slips of the bills on the list's screen: each bill's payments and their files",
+        "tags": [
+          "Payments"
         ]
       }
     },

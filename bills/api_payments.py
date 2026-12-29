@@ -1,9 +1,10 @@
 import logging
+import uuid
 
 from botocore.exceptions import ClientError
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db.models import Sum
+from django.db.models import Prefetch, Sum
 from django.http import Http404, StreamingHttpResponse
 from minty_db.models import Entity, User
 from minty_shared import images
@@ -14,8 +15,10 @@ from ninja.files import UploadedFile
 # Shared with bills.api — the entity-scoped Bill lookup is identical in both, so
 # it lives in one place. Imported (not re-defined) so the two stay in lockstep.
 from bills.api import _get_bill_or_404
-from bills.models import Bill, Payment
+from bills.models import Bill, Payment, PaymentAttachment
 from bills.schemas import (
+    BankSlipsIn,
+    BankSlipsOut,
     ErrorOut,
     MessageOut,
     PaymentAttachmentOut,
@@ -215,6 +218,74 @@ def list_payments(request, bill_id: str, filters: Query[PaymentFilterQuery]):
             _payment_to_list_out(p, users, request.auth_user, subscriber) for p in page_qs
         ],
     }
+
+
+#: The most bills one bank-slips read names: a list page shows at most 100 rows.
+MOST_BANK_SLIP_BILLS = 100
+NO_BILLS_CHOSEN = "Choose at least one payment request."
+BAD_BILL_ID = "A payment request id isn't valid."
+TOO_MANY_BILLS = f"Ask for {MOST_BANK_SLIP_BILLS} payment requests at most."
+
+
+def _attachment_out(pa: PaymentAttachment) -> dict:
+    return {
+        "id": str(pa.id),
+        "attachment": serialize_attachment(pa.attachment),
+        "attachment_role": pa.attachment_role,
+        "sort_order": pa.sort_order,
+        "note": pa.note,
+        "created_at": pa.created_at,
+    }
+
+
+@payments_router.post(
+    "/bank-slips/",
+    response={200: BankSlipsOut, 422: ErrorOut},
+    summary="The bank slips of the bills on the list's screen: each bill's payments and their files",
+)
+def list_bank_slips(request, payload: BankSlipsIn):
+    """One read for the list's Bank Slip column (TESTING 2026-12-29: it asked
+    ``GET /bills/<id>/payments`` per row, then each payment's files). Each named bill of this
+    company with its OWN payments, newest first (the payments list's order), and each payment's
+    files; an id that is not one of this company's bills is left out. Anyone who may list the
+    bills may read it. A fixed number of queries, however many bills."""
+    wanted = {str(i).strip().lower() for i in payload.ids or []}
+    if not wanted:
+        raise BillValidationError(NO_BILLS_CHOSEN)
+    if len(wanted) > MOST_BANK_SLIP_BILLS:
+        raise BillValidationError(TOO_MANY_BILLS)
+    try:
+        wanted_ids = {uuid.UUID(i) for i in wanted}
+    except ValueError:
+        raise BillValidationError(BAD_BILL_ID) from None
+
+    bill_ids = list(
+        Bill.objects.filter(entity_id=request.entity_id, id__in=wanted_ids).values_list("id", flat=True)
+    )
+    payments = list(
+        Payment.objects.filter(bill_id__in=bill_ids)
+        .select_related("bill")
+        .prefetch_related(
+            Prefetch(
+                "payment_attachments",
+                queryset=PaymentAttachment.objects.select_related("attachment").order_by("sort_order", "created_at"),
+            )
+        )
+        .order_by("-payment_date", "-created_at")
+    )
+    user_ids = {p.created_by for p in payments if p.created_by}
+    users = {str(u.id): u for u in User.objects.filter(id__in=user_ids)} if user_ids else {}
+    subscriber = (
+        Entity.objects.filter(id=request.entity_id).values_list("subscriber_user_id", flat=True).first()
+        if payments else None
+    )
+
+    by_bill: dict[str, list[dict]] = {str(i): [] for i in bill_ids}
+    for p in payments:
+        out = _payment_to_list_out(p, users, request.auth_user, subscriber)
+        out["attachments"] = [_attachment_out(pa) for pa in p.payment_attachments.all()]
+        by_bill[str(p.bill_id)].append(out)
+    return {"bills": [{"bill_id": bill_id, "payments": rows} for bill_id, rows in by_bill.items()]}
 
 
 @payments_router.get(
