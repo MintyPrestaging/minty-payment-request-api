@@ -81,6 +81,9 @@ contact just made can lag in Xero's list), so an archived one came back. account
 it on its copy (`xero_contact.status` = `ARCHIVED`), and `_not_archived_in_xero` leaves such rows
 out of that add-back and of the database fallback. Its publish is refused anyway (the user,
 2026-12-11); `POST` of its name still returns that supplier (`held_contact`), never a second one.
+A bill's read says it while the bill is on such a supplier (`contact_archived_in_xero`, `BillOut`;
+`chart_view.contacts_archived_in_xero`, a supplier merged away counting as the one kept; the user,
+2026-12-29), so the page asks for another before publish.
 Restored in Xero, the next sync sets the copy back to `ACTIVE` and it is listed again
 (`test_a_contact_archived_in_xero_is_off_the_picker`).
 

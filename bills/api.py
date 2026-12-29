@@ -137,6 +137,8 @@ def _bill_to_out(bill: Bill) -> dict:
         "entity_id": str(bill.entity_id),
         "contact": chart_view.bill_contact(bill, names),
         "xero_contact_id": bill.xero_contact_id,
+        # its supplier archived in Xero: the page asks for another before publish (the user, 2026-12-29)
+        "contact_archived_in_xero": bool(chart_view.contacts_archived_in_xero([bill.contact_id])),
         "status": bill.status,
         "amount": bill.amount,
         "amount_due": get_amount_due(bill),

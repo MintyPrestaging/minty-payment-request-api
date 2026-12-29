@@ -907,6 +907,11 @@
             "title": "Contact",
             "type": "string"
           },
+          "contact_archived_in_xero": {
+            "default": false,
+            "title": "Contact Archived In Xero",
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -2943,6 +2948,11 @@
           "contact": {
             "title": "Contact",
             "type": "string"
+          },
+          "contact_archived_in_xero": {
+            "default": false,
+            "title": "Contact Archived In Xero",
+            "type": "boolean"
           },
           "created_at": {
             "format": "date-time",

@@ -164,3 +164,25 @@ def test_the_c4_map_now_endpoints_are_gone(api_client, auth_headers, test_user_e
     linked = api_client.post(f"/api/v1/entity-bill-contacts/{acme.id}/xero-link/",
                              data={"xero_contact_id": "cid-x"}, content_type="application/json", **auth_headers)
     assert linked.status_code in (404, 405)
+
+
+@pytest.mark.django_db
+def test_a_bill_on_a_supplier_archived_in_xero_says_so_until_xero_lists_it_again(
+    api_client, auth_headers, test_user_entity, submitted_bill, live
+):
+    """Tonari's "Cash Memo" (the user, 2026-12-29): the bill's read says its supplier is archived in
+    Xero (its copy reads ARCHIVED, accounts-api's sync), so the page asks for another before publish;
+    a supplier merged away follows the kept one. Xero listing it again clears it."""
+    acme = _supplier(live)
+    copy = XeroContact.objects.create(entity_id=live.id, xero_org_id=ORG, xero_guid="cid-acme", name="Acme Ltd",
+                                      status="ARCHIVED")
+    old = _supplier(live, name="Acme", guid="cid-old", record_status="archived", merged_into_id=acme.id)
+    Bill.objects.filter(id=submitted_bill.id).update(contact_id=old.id)
+
+    read = api_client.get(f"/api/v1/bills/{submitted_bill.id}", **auth_headers)
+    assert read.status_code == 200, read.content
+    assert read.json()["contact_archived_in_xero"] is True
+
+    XeroContact.objects.filter(id=copy.id).update(status="ACTIVE")
+    assert api_client.get(f"/api/v1/bills/{submitted_bill.id}", **auth_headers).json()[
+        "contact_archived_in_xero"] is False

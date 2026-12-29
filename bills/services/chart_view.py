@@ -63,6 +63,23 @@ def contacts(ids) -> dict:
     return {i: r.name or "" for i, r in _follow(ids, XeroContactSync, ("name",)).items()}
 
 
+def contacts_archived_in_xero(ids) -> set:
+    """Of the contacts ``ids`` (as asked: one merged away counts as the one kept), those Xero archived:
+    the copy for the contact's company and organisation reads ARCHIVED - accounts-api's sync marks it
+    from Xero's by-id answer and sets it back once Xero lists it again (the user, 2026-12-29)."""
+    from django.db.models import Exists, OuterRef
+    from minty_db.models import XeroContact
+
+    kept = _follow(ids, XeroContactSync, ())
+    if not kept:
+        return set()
+    archived = XeroContact.objects.filter(entity_id=OuterRef("entity_id"), xero_org_id=OuterRef("xero_org_id"),
+                                          xero_guid=OuterRef("xero_contact_id"), status="ARCHIVED")
+    marked = set(XeroContactSync.objects.filter(id__in={r.id for r in kept.values()}).filter(Exists(archived))
+                 .values_list("id", flat=True))
+    return {asked for asked, row in kept.items() if row.id in marked}
+
+
 def kept_account_id(account_id):
     """The id an account now stands for (itself, or the account it was merged into)."""
     view = accounts([account_id]).get(account_id)

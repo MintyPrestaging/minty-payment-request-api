@@ -240,6 +240,8 @@ class BillOut(Schema):
     publish_refused_reason: str | None = None
     #: an invoice in the company's current Xero organisation (2026-12-25): the web offers Republish
     in_xero: bool = False
+    #: the supplier is archived in Xero (its copy reads ARCHIVED): change it before publish (2026-12-29)
+    contact_archived_in_xero: bool = False
 
 
 class PublishedBillOut(BillOut):
