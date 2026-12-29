@@ -241,6 +241,19 @@ def test_the_list_says_which_bills_are_publishing_and_why_one_was_refused(
 
 
 @pytest.mark.django_db
+def test_a_queued_bill_reads_draft_and_publishing(api_client, auth_headers, test_user_entity):
+    """TESTING 2026-12-29 saw ``published: "draft"`` while a bulk-published bill waited: by design.
+    ``published`` is what Xero holds; ``publishing`` says the queue has it (the list's "Publishing to
+    Xero…" and the bill page's notice read it)."""
+    waiting = _bill(test_user_entity.entity_id, 1)
+    queue.queue(waiting, USER)
+
+    detail = api_client.get(f"/api/v1/bills/{waiting.id}", **auth_headers).json()
+
+    assert (detail["published"], detail["publishing"]) == ("draft", True)
+
+
+@pytest.mark.django_db
 def test_the_list_reads_the_state_without_a_query_per_bill(test_user_entity, django_assert_num_queries):
     bills = [_bill(test_user_entity.entity_id, n) for n in range(1, 6)]
     for bill in bills[:3]:
