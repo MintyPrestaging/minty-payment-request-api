@@ -123,6 +123,13 @@ bill again by itself. `MINTY_XERO_GATE` is required (True in `config/settings.py
   void sends `void-<invoice id>`. Supplier creation sends none: Xero refuses a second contact of a
   name, and `xero_contact_for` searches Xero first.
 
+**Reading a file from the bucket (2026-12-30):** `_download_from_s3` (the publish, Upload again and
+the bank slips) reads a file again after a failure - a read timeout, a dropped connection - 3 tries,
+1 s then 3 s apart (`BUCKET_PAUSES`, as Petty Cash's receipts); a file the bucket does not have
+(`NoSuchKey`) is not asked for again. A read that still fails answers None (logged) and never raises:
+the file is left missing (counted below) instead of the publish answering 500 after the invoice is
+already in Xero (Dine at Venus 2, 30 Dec: a B2 read timeout escaped the old `ClientError`-only catch).
+
 **Files missing in Xero (2026-12-24):** the bill's answer carries `xero_files_missing` - active,
 non-duplicate attachments of a published bill with no Xero file id. **`POST
 /api/v1/bills/{bill_id}/xero/attachments/`** ("Upload again", the publish's permission) lists the

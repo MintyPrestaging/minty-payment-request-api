@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -1763,16 +1764,40 @@ def _associate_file_to_xero_invoice(
         return False
 
 
+#: Seconds between tries of a bucket read that failed: 3 tries in all (as Petty Cash's receipts).
+BUCKET_PAUSES = (1, 3)
+_NOT_IN_BUCKET = frozenset({"NoSuchKey", "404", "NotFound"})
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
 def _download_from_s3(s3, attachment) -> bytes | None:
-    try:
-        obj = s3.get_object(Bucket=settings.S3_BUCKET, Key=attachment.file_path)
-        return obj["Body"].read()
-    except ClientError as exc:
-        logger.error(
-            "S3 download failed attachment=%s path=%s: %s",
-            attachment.id, attachment.file_path, exc,
-        )
-        return None
+    """The file's bytes, read again after a failure (``BUCKET_PAUSES``); None (logged) when the bucket
+    does not have it or still fails - never raises, so the publish leaves the file missing (counted by
+    ``files_missing_in_xero``, sent by "Upload again") instead of answering 500 after the invoice is in
+    Xero (2026-12-30: Dine at Venus 2, a B2 read timeout)."""
+    for tries, pause in enumerate((*BUCKET_PAUSES, None), start=1):
+        try:
+            obj = s3.get_object(Bucket=settings.S3_BUCKET, Key=attachment.file_path)
+            return obj["Body"].read()
+        except ClientError as exc:
+            if (exc.response.get("Error") or {}).get("Code") in _NOT_IN_BUCKET:
+                logger.error("S3 download failed attachment=%s path=%s: not in the bucket",
+                             attachment.id, attachment.file_path)
+                return None
+            error: Exception = exc
+        except Exception as exc:  # the bucket's own errors are many (a read timeout, a closed connection)
+            error = exc
+        if pause is None:
+            logger.error("S3 download failed attachment=%s path=%s after %s tries: %s",
+                         attachment.id, attachment.file_path, tries, error)
+            return None
+        logger.warning("S3 download failed attachment=%s path=%s (%s); trying again in %s s",
+                       attachment.id, attachment.file_path, error, pause)
+        _pause(pause)
+    return None
 
 
 # ─── Bank-slip upload to Xero ─────────────────────────────────────────────
