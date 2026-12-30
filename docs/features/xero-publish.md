@@ -266,6 +266,7 @@ in Xero and caches it.
     bill plus `restored_contacts: [{id, name}]` (`PublishedBillOut`); the web says "Restored <name> to publish.";
   - linked to Xero, asked of Xero (`GET /Contacts/{id}`): merged in Xero -> relinked through accounts-api
     (no prompt, as before);
+  - **Not picked for a bill (2026-12-30, as Petty Cash's line; TESTING 2026-12-29 found Petty Cash's line edit taking one):** a new bill (`POST /bills/`, `/bills/draft/`) or a bill moved onto a supplier archived in Xero (`PUT /bills/{id}`, `/{id}/draft`) is refused 422 "<Name> is archived in Xero. Pick another supplier, or restore it in Xero first." (`bill_service.refuse_archived_pick`); a bill already on it still saves its other details. The AI reader's pick is not checked there, as in Petty Cash.
   - **archived in Xero, no merge -> refused (the user, 2026-12-11; replaces the owner's 2026-12-02 "publish
     restores it in Xero")**: 409 `{detail, code: "contact_archived", contact: {id, name}}`
     (`ContactArchivedInXero`, rendered in `core/exceptions.py`), detail = "<Name> is archived in Xero, so

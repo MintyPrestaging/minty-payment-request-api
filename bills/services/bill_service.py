@@ -135,6 +135,27 @@ def _build_change_detail(changes: list[str], fallback: str = "Bill updated") -> 
 READER_CONTACT_GONE = "The suggested supplier has expired. Choose a supplier from the list or add it."
 
 
+#: A supplier archived in Xero picked for a bill (as Petty Cash's line, TESTING 2026-12-29).
+SUPPLIER_ARCHIVED = "{name} is archived in Xero. Pick another supplier, or restore it in Xero first."
+
+
+def refuse_archived_pick(entity_id, data, bill: Bill | None = None) -> None:
+    """A bill's chosen supplier archived in Xero is refused (422) when it is a new pick: a bill already
+    on it still saves and its publish says it is archived (the user, 2026-12-11). Petty Cash's line
+    is refused alike (``archived_pick``). The AI reader's pick is not checked here, as in Petty Cash."""
+    pick = (getattr(data, "xero_contact_id", None) or "").strip()
+    if not pick:
+        return
+    row_id = _contact_row_id(entity_id, pick)
+    if row_id is None or (bill is not None and bill.contact_id == row_id):
+        return
+    if row_id in chart_view.contacts_archived_in_xero([row_id]):
+        from minty_db.models import XeroContactSync
+
+        name = XeroContactSync.objects.filter(id=row_id).values_list("name", flat=True).first() or ""
+        raise BillValidationError(SUPPLIER_ARCHIVED.format(name=name))
+
+
 def take_reader_contact(entity_id, data, user_id: str) -> None:
     """The supplier the invoice reader read and the company does not have, as the bill's (the user,
     2026-11-23: a missing contact is added automatically when the bill is saved - draft, create,
@@ -269,6 +290,7 @@ def submitted_values(bill: Bill) -> dict:
 
 
 def save_bill_draft(data, user_id: str, entity_id: str) -> Bill:
+    refuse_archived_pick(entity_id, data)
     take_reader_contact(entity_id, data, user_id)
     ask_about_duplicates(entity_id, data)
     currency_code = require_entity_currency_code(entity_id)
@@ -390,6 +412,7 @@ def ask_about_duplicates(entity_id, data, bill: Bill | None = None) -> None:
 def update_bill_draft(bill: Bill, data, user_id: str) -> Bill:
     if bill.status == Bill.Status.VOIDED:
         raise BillValidationError("You can't edit a voided bill.")
+    refuse_archived_pick(bill.entity_id, data, bill)
     take_reader_contact(bill.entity_id, data, user_id)
     ask_about_duplicates(bill.entity_id, data, bill)
     draft_fields = (
@@ -454,6 +477,7 @@ def update_bill_draft(bill: Bill, data, user_id: str) -> Bill:
 
 
 def create_bill(data, user_id: str, entity_id: str) -> Bill:
+    refuse_archived_pick(entity_id, data)
     take_reader_contact(entity_id, data, user_id)
     ask_about_duplicates(entity_id, data)
     currency_code = require_entity_currency_code(entity_id)
@@ -514,6 +538,7 @@ def update_bill(bill: Bill, data, user_id: str) -> Bill:
     )
     if getattr(data, "status", None) == "submitted" and bill.status != "submitted":
         validate_for_submission(data, bill=bill)
+    refuse_archived_pick(bill.entity_id, data, bill)
     take_reader_contact(bill.entity_id, data, user_id)
     ask_about_duplicates(bill.entity_id, data, bill)
 
