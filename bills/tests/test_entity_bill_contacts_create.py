@@ -465,3 +465,113 @@ class TestADeletedSupplierComesBack:
         assert back.status_code == 201 and back.json()["xero_contact_id"] == str(own.id)
         assert waits.status_code == 201 and waits.json()["xero_contact_id"] == "cid-sam"
         mock_post.assert_not_called()
+
+
+@pytest.mark.django_db
+class TestTheAnswerSaysWhatTheAddDid:
+    """Jayden, 2026-12-23: the name matching stays, the popup changes - the answer's ``how`` says
+    whether the supplier was ``made``, ``found`` (the company has it), linked from ``xero`` or
+    brought ``back``, so the page never says "added" when nothing was made."""
+
+    def _connected(self, test_entity, test_user):
+        test_entity.status = "connected"
+        test_entity.xero_org_id = "org-abc"
+        test_entity.save()
+        give_xero_token(test_user, "fake-xero-token")
+
+    def _offline(self, test_entity):
+        test_entity.status = "disconnected"
+        test_entity.xero_org_id = None
+        test_entity.save()
+
+    def _add(self, api_client, auth_headers, name):
+        return api_client.post(
+            "/api/v1/entity-bill-contacts/", data={"name": name}, content_type="application/json", **auth_headers
+        )
+
+    def test_a_name_with_a_symbol_the_company_has_is_found(
+        self, api_client, auth_headers, test_user, test_entity, test_user_entity
+    ):
+        self._connected(test_entity, test_user)
+        XeroContactSync.objects.create(
+            entity_id=test_entity.id, xero_contact_id="cid-fl", xero_org_id="org-abc", name="Forten Limited"
+        )
+        with patch("bills.services.contact_service.requests.post") as mock_post:
+            resp = self._add(api_client, auth_headers, "_Forten Limited")
+        body = resp.json()
+        assert resp.status_code == 201
+        assert (body["xero_contact_id"], body["name"], body["how"]) == ("cid-fl", "Forten Limited", "found")
+        assert XeroContactSync.objects.filter(entity_id=test_entity.id).count() == 1
+        mock_post.assert_not_called()
+
+    def test_7_eleven_typed_another_way_is_found(self, api_client, auth_headers, test_entity, test_user_entity):
+        self._offline(test_entity)
+        own = XeroContactSync.objects.create(entity_id=test_entity.id, name="7 Eleven", source="user")
+        body = self._add(api_client, auth_headers, "7-Eleven").json()
+        assert (body["xero_contact_id"], body["name"], body["how"]) == (str(own.id), "7 Eleven", "found")
+        assert XeroContactSync.objects.filter(entity_id=test_entity.id).count() == 1
+
+    def test_a_minty_supplier_put_in_xero_is_found(
+        self, api_client, auth_headers, test_user, test_entity, test_user_entity
+    ):
+        from minty_db.models import XeroContact
+
+        self._connected(test_entity, test_user)
+        XeroContactSync.objects.create(entity_id=test_entity.id, name="Acme Ltd", source="user")
+        XeroContact.objects.create(
+            entity_id=test_entity.id, xero_org_id="org-abc", xero_guid="cid-kept", name="Acme Ltd", status="ACTIVE"
+        )
+        assert self._add(api_client, auth_headers, "acme ltd").json()["how"] == "found"
+
+    def test_a_new_name_is_made_in_xero(self, api_client, auth_headers, test_user, test_entity, test_user_entity):
+        self._connected(test_entity, test_user)
+        made = MagicMock()
+        made.status_code = 200
+        made.json.return_value = {"Contacts": [{"ContactID": "cid-new", "Name": "Corner Bakery"}]}
+        with patch(
+            "bills.services.contact_service.requests.get", return_value=_search_answer([])
+        ), patch("bills.services.contact_service.requests.post", return_value=made):
+            body = self._add(api_client, auth_headers, "Corner Bakery").json()
+        assert (body["xero_contact_id"], body["how"]) == ("cid-new", "made")
+
+    def test_a_new_name_is_made_in_minty_without_xero(self, api_client, auth_headers, test_entity, test_user_entity):
+        self._offline(test_entity)
+        assert self._add(api_client, auth_headers, "Corner Bakery").json()["how"] == "made"
+
+    def test_a_name_in_xero_s_stored_copy_is_linked_under_xero_s_name(
+        self, api_client, auth_headers, test_user, test_entity, test_user_entity
+    ):
+        from minty_db.models import XeroContact
+
+        self._connected(test_entity, test_user)
+        XeroContact.objects.create(
+            entity_id=test_entity.id, xero_org_id="org-abc", xero_guid="cid-kept", name="Forten Limited",
+            status="ACTIVE",
+        )
+        with patch("bills.services.contact_service.requests.post") as mock_post:
+            body = self._add(api_client, auth_headers, "_forten limited").json()
+        assert (body["xero_contact_id"], body["name"], body["how"]) == ("cid-kept", "Forten Limited", "xero")
+        mock_post.assert_not_called()
+
+    def test_a_name_xero_has_found_by_the_search_is_linked_under_xero_s_name(
+        self, api_client, auth_headers, test_user, test_entity, test_user_entity
+    ):
+        self._connected(test_entity, test_user)
+        found = [{"ContactID": "cid-7", "Name": "7-ELEVEN", "ContactStatus": "ACTIVE"}]
+        with patch(
+            "bills.services.contact_service.requests.get", return_value=_search_answer(found)
+        ), patch("bills.services.contact_service.requests.post") as mock_post:
+            body = self._add(api_client, auth_headers, "7 Eleven").json()
+        assert (body["xero_contact_id"], body["name"], body["how"]) == ("cid-7", "7-ELEVEN", "xero")
+        mock_post.assert_not_called()
+
+    def test_a_deleted_supplier_added_again_is_back(
+        self, api_client, auth_headers, test_user, test_entity, test_user_entity
+    ):
+        self._connected(test_entity, test_user)
+        XeroContactSync.objects.create(
+            entity_id=test_entity.id, name="Acme Ltd", xero_contact_id="cid-acme", xero_org_id="org-abc",
+            record_status="archived",
+        )
+        body = self._add(api_client, auth_headers, "acme ltd").json()
+        assert (body["xero_contact_id"], body["name"], body["how"]) == ("cid-acme", "Acme Ltd", "back")

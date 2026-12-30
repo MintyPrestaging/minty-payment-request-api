@@ -70,7 +70,11 @@ are not covered. `bills/tests/test_xero_unique_keys.py`.
 still works when Xero is down), matched the way Minty matches; `POST` creates the contact
 in Xero and upserts the cache row (`create_entity_bill_contact_in_xero`); a name over 100
 characters is refused (422 "Keep the supplier's name to 100 characters or fewer.", because
-`Bill.contact_name` holds 100) before Xero is called. Duplicates and
+`Bill.contact_name` holds 100) before Xero is called. The answer carries `how` (Jayden, 2026-12-23: the page never says "added" when
+nothing was made): `made` a new supplier, `found` one the company has (case, spaces and symbols
+ignored - "_Forten Limited" is "Forten Limited"), `xero` Xero's contact of the name linked
+(`_find_xero_contact`: stored copy, then live search; Xero's name), `back` a deleted one brought
+back; the list leaves it empty. Duplicates and
 exact-match rules: `bills/tests/test_contact_*.py`. One cache row per Xero contact per company
 (`uq_xcs_entity_contact`, 2026-11-03): when Minty's sync stored the contact between the look-up
 and the insert, that row is the contact (`bills/tests/test_xero_unique_keys.py`).

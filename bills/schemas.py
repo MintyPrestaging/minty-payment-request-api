@@ -513,6 +513,8 @@ class EntityBillContactOut(Schema):
     xero_org_id: str | None = None
     name: str
     category: str | None = None
+    # the add's answer only: made / found / xero / back (Jayden, 2026-12-23) - the list leaves it out
+    how: str | None = None
 
 
 class EntityBillContactCreateIn(Schema):

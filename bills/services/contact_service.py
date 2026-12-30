@@ -422,16 +422,10 @@ def take_xero_name(entity_id, contact: XeroContactSync, xero_name) -> None:
         contact_name=name[:100])
 
 
-def xero_contact_for(
-    entity: Entity, access_token: str, name: str, *, publishing: XeroContactSync | None = None
-) -> tuple[str, str]:
-    """``(ContactID, name)`` in the company's Xero for ``name`` - never a duplicate there (owner's
-    decisions doc C1/C5, 2026-11-19): the stored Xero contact of that name the company doesn't hold
-    yet, else Xero's searched live, else one made there as a supplier. Raises
-    ``BillValidationError`` with Xero's reason. The "+ Add" and the publish share it; the publish
-    passes the supplier it puts in Xero (``publishing``), and when Xero's only contact of the name is
-    archived it is refused with ``ContactArchivedInXero`` - never restored, never a second one made
-    (the user, 2026-12-11)."""
+def _find_xero_contact(entity: Entity, access_token: str, name: str) -> tuple[tuple[str, str] | None, list[dict]]:
+    """``((ContactID, Xero's name) or None, Xero's matches)``: the stored active Xero contact of
+    ``name`` the company doesn't hold yet, else Xero's active one searched live (the matches, active
+    or archived, are the search's). Raises ``BillValidationError`` when Xero can't be asked."""
     xero_org_id = str(entity.xero_org_id)
     held = set(
         XeroContactSync.objects.filter(entity_id=entity.id, xero_contact_id__isnull=False).values_list(
@@ -449,13 +443,36 @@ def xero_contact_for(
     # Xero's own name: a contact takes it at the link (the user, 2026-11-27), never a silent flip at
     # the next sync
     if copy is not None:
-        return copy.xero_guid, (copy.name or " ".join(name.split()))[:150]
+        return (copy.xero_guid, (copy.name or " ".join(name.split()))[:150]), []
     matches = _search_xero(xero_org_id, access_token, name, held)
     found = next((c for c in matches if _status(c) == "ACTIVE"), None)
     if found is not None:
-        return found["ContactID"], (found.get("Name") or " ".join(name.split())).strip()[:150]
+        return (found["ContactID"], (found.get("Name") or " ".join(name.split())).strip()[:150]), matches
+    return None, matches
+
+
+def xero_contact_for(
+    entity: Entity, access_token: str, name: str, *, publishing: XeroContactSync | None = None
+) -> tuple[str, str]:
+    """``(ContactID, name)`` in the company's Xero for ``name`` - never a duplicate there (owner's
+    decisions doc C1/C5, 2026-11-19): the stored Xero contact of that name the company doesn't hold
+    yet, else Xero's searched live, else one made there as a supplier. Raises
+    ``BillValidationError`` with Xero's reason. The "+ Add" and the publish share it; the publish
+    passes the supplier it puts in Xero (``publishing``), and when Xero's only contact of the name is
+    archived it is refused with ``ContactArchivedInXero`` - never restored, never a second one made
+    (the user, 2026-12-11)."""
+    found, matches = _find_xero_contact(entity, access_token, name)
+    if found is not None:
+        return found
     if publishing is not None and any(_status(c) == "ARCHIVED" and not c.get("MergedToContactID") for c in matches):
         raise ContactArchivedInXero(publishing)
+    return _make_xero_contact(entity, access_token, name)
+
+
+def _make_xero_contact(entity: Entity, access_token: str, name: str) -> tuple[str, str]:
+    """``name`` made in the company's Xero as a supplier: ``(ContactID, Xero's name)``. Raises
+    ``BillValidationError`` with Xero's reason."""
+    xero_org_id = str(entity.xero_org_id)
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Xero-Tenant-Id": xero_org_id,
@@ -715,6 +732,17 @@ def _brought_back(entity: Entity, name: str, offline: bool, token_for) -> XeroCo
     return row
 
 
+#: What an add did, said in its answer as ``how`` (Jayden, 2026-12-23: the name matching stays; the
+#: page never says "added" when nothing was made): a new supplier; one the company has; Xero's
+#: contact of the name linked; a deleted one brought back. onboarding-api's ``find_or_make_contact``
+#: names, the same as petty-cash-api's.
+MADE, FOUND, XERO, BACK = "made", "found", "xero", "back"
+
+
+def _answer(row: XeroContactSync, how: str) -> dict:
+    return {**_db_to_bill_contact(row), "how": how}
+
+
 def create_entity_bill_contact_in_xero(
     entity_id: str,
     *,
@@ -724,7 +752,8 @@ def create_entity_bill_contact_in_xero(
     """The company's supplier of ``name`` (owner, 2026-11-12: never blocked behind Xero, never a
     duplicate): the one it has (live on Xero, one kept only in Minty is put in Xero too - C5); else,
     live on Xero, Xero's of that name or a new one made there; else its own Minty row. Returns the
-    list items' shape (``EntityBillContactOut``)."""
+    list items' shape (``EntityBillContactOut``) with ``how`` (``MADE`` / ``FOUND`` / ``XERO`` /
+    ``BACK``)."""
     cleaned = (name or "").strip()
     if not cleaned:
         raise BillValidationError("I'll need a contact name here.")
@@ -745,29 +774,31 @@ def create_entity_bill_contact_in_xero(
     held = held_contact(entity_id, cleaned)
     if held is not None:
         if held.xero_contact_id or offline:
-            return _db_to_bill_contact(held)
+            return _answer(held, FOUND)
         # the company's own supplier, kept only in Minty, added again while live: put in Xero too
         # (owner's decisions doc C5, 2026-11-20, as onboarding-api's chart) - the same row, linked
         # to Xero's contact of its name or one made there; another row holding it is the supplier
         contact_id, xero_name = xero_contact_for(entity, token_for(), held.name)
         holder = XeroContactSync.objects.filter(entity_id=entity_id, xero_contact_id=contact_id).first()
         if holder is not None:
-            return _db_to_bill_contact(holder)
+            return _answer(holder, FOUND)
         XeroContactSync.objects.filter(id=held.id).update(xero_contact_id=contact_id,
                                                          xero_org_id=str(entity.xero_org_id))
         held.xero_contact_id, held.xero_org_id = contact_id, str(entity.xero_org_id)
         take_xero_name(entity_id, held, xero_name)
-        return _db_to_bill_contact(held)
+        return _answer(held, FOUND)
 
     back = _brought_back(entity, cleaned, offline, token_for)
     if back is not None:
-        return _db_to_bill_contact(back)
+        return _answer(back, BACK)
     if offline:
-        return _kept_in_minty(entity, cleaned)
+        return {**_kept_in_minty(entity, cleaned), "how": MADE}
 
     access_token = token_for()
     xero_org_id = str(entity.xero_org_id)
-    contact_id, contact_name = xero_contact_for(entity, access_token, cleaned)
+    found, _matches = _find_xero_contact(entity, access_token, cleaned)
+    how = XERO if found is not None else MADE
+    contact_id, contact_name = found or _make_xero_contact(entity, access_token, cleaned)
 
     row = XeroContactSync.objects.filter(entity_id=entity_id, xero_contact_id=contact_id).first()
     if row is None:
@@ -790,4 +821,4 @@ def create_entity_bill_contact_in_xero(
         row.xero_org_id = xero_org_id
         row.save(update_fields=["name", "xero_org_id"])
 
-    return _db_to_bill_contact(row)
+    return _answer(row, how)

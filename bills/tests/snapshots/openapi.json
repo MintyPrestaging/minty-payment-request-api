@@ -1732,6 +1732,17 @@
             "title": "Entity Id",
             "type": "string"
           },
+          "how": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "How"
+          },
           "id": {
             "title": "Id",
             "type": "string"
